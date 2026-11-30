@@ -266,7 +266,7 @@ namespace ReviewMerge {
                 if (code != "") { ved.Sets++; if (!ved.CodeRow.ContainsKey(code)) ved.CodeRow[code] = r; }
                 if (above != "") {
                     if (!ved.ElementRow.ContainsKey(above)) { ved.ElementRow[above] = r; ved.ElementSets[above] = 0; }
-                    ved.ElementSets[above]++;
+                    if (code != "") ved.ElementSets[above]++;
                     if (r == ved.First || !RdBook.Same(ved.Element[r - 1], above)) ved.Elements++;
                 }
             }
@@ -582,16 +582,17 @@ namespace ReviewMerge {
                     var first = book.Sets.FirstOrDefault(s => string.Equals(s.ElKey, key, StringComparison.OrdinalIgnoreCase));
                     e.Name = first == null ? "" : (object)(first.IsNew ? first["elname"] : book.Target.At(first.SheetRow, layout["elname"])) ?? 0.0; e.Dgp = ""; e.ActVe = ""; e.Vpr = "";
                 }
-                e.Presented = e.Live.Count(s => s.Ve == "да"); e.Missing = Math.Max(0, e.InVe - e.Presented); e.NotInVe = e.Live.Count(s => s.Ve != "да");
-                e.Checked = e.Live.Count(s => s.Ve == "да" && s.Status != "не проверен");
+                var presented = e.Live.Where(s => s.Ve == "да").ToList();
+                e.Presented = presented.Count; e.Missing = Math.Max(0, e.InVe - e.Presented); e.NotInVe = e.Live.Count - e.Presented;
+                e.Checked = presented.Count(s => s.Date.HasValue && s.Who != "");
                 e.Remarks = e.Live.Count(s => s.Status == "замечания"); e.NotAgreed = e.Live.Count(s => s.Status == "не согласован ТЭ"); e.Ready = e.Live.Count(s => s.Status == "готово к ВПР");
                 e.Status = e.Missing == 0 && e.NotInVe == 0 && e.Ready == e.InVe ? "готов к ВПР" : e.Missing > 0 ? "неполный комплект" : e.NotInVe > 0 ? "расхождение с ВЭ РД" : e.Remarks > 0 ? "замечания" : e.NotAgreed > 0 ? "не согласован ТЭ" : "в проверке";
                 string act; e.Act = book.Acts.ElementStatus.TryGetValue(key, out act) ? act : "не поступал";
                 e.Expert = e.Live.Count(s => s.Expert);
-                // An element is checked on the day of its last current set when every current set has a date; ТЭ is a reviewer like the others.
-                if (e.Live.All(s => s.Date.HasValue && s.Who != "")) {
-                    e.Date = e.Live.Count == 0 ? 0 : e.Live.Max(s => s.Date.Value);
-                    var by = e.Live.LastOrDefault(s => s.Date == e.Date); e.Who = by == null ? "" : by.Who;
+                // Completion requires a dated review of every set in the stage list at its current revision.
+                if (e.InVe > 0 && e.Presented == e.InVe && e.Checked == e.InVe) {
+                    e.Date = presented.Max(s => s.Date.Value);
+                    e.Who = presented.Last(s => s.Date == e.Date).Who;
                 } else e.Who = "";
                 book.Elements.Add(e);
             }

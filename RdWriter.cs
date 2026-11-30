@@ -450,10 +450,13 @@ namespace ReviewMerge {
             sh.Heights[5] = 60;
             int formula = Thin(11, color: Ink, fill: Gray), name = Thin(11, color: Ink, fill: Gray, h: "left"), day = Thin(11, color: Ink, fill: Gray, fmt: "dd.mm.yyyy");
             var acts = rd.Acts; string v = Sheet(Ved);
+            Func<string, string> stage = col => v + "$" + col + "$" + rd.Ved.First + ":$" + col + "$" + rd.Ved.HelperLast;
+            string date = M("date"), who = M("who"), inStage = "*(" + M("ve") + "=\"да\")";
+            string checkedSet = "*IFERROR(ISNUMBER(" + date + ")*(" + date + ">=36526)*(" + date + "<109575)*(" + Rules.ExcelText(who) + "<>\"\"),0)";
             for (int r = 6; r <= rd.ElementsLast; r++) {
                 var e = r - 6 < rd.Elements.Count ? rd.Elements[r - 6] : null;
                 // Elements are compared as text (COUNTIF would read «7.10» as the number 7.1): SUMPRODUCT over the current sets of the element.
-                string a = "$A" + r, blank = "IF(" + a + "=\"\",\"\",", live = "(" + M("elkey") + "=" + a + ")*(" + M("latest") + "=1)", date = M("date");
+                string a = "$A" + r, blank = "IF(" + a + "=\"\",\"\",", live = "(" + M("elkey") + "=" + a + ")*(" + M("latest") + "=1)";
                 Func<string, string> count = condition => blank + "SUMPRODUCT(" + live + condition + "))";
                 Func<string, string> look = col => "IF(" + a + "=\"\",\"\",IFERROR(INDEX(" + v + "$" + col + ":$" + col + ",MATCH(" + a + "," + v + "$AF:$AF,0)),\"\"))";
                 // The first act of the element, its number read as the program reads it (spaces around it do not count).
@@ -462,11 +465,11 @@ namespace ReviewMerge {
                     new object[] { e == null ? "" : e.Key, "IFERROR(INDEX(" + M("elkey") + ",MATCH(ROW()-5," + M("order") + ",0)),\"\")" },
                     new object[] { e == null ? "" : e.Name, "IF(" + a + "=\"\",\"\",IFERROR(INDEX(" + v + "$B:$B,MATCH(" + a + "," + v + "$AF:$AF,0)),INDEX(" + M("elname") + ",MATCH(" + a + "," + M("elkey") + ",0))))" },
                     new object[] { e == null ? "" : e.Dgp, look("G") },
-                    new object[] { e == null ? "" : (object)(double)e.InVe, blank + "SUMPRODUCT(--(" + v + "$AF$" + rd.Ved.First + ":$AF$" + rd.Ved.HelperLast + "=" + a + ")))" },
-                    new object[] { e == null ? "" : (object)(double)e.Presented, count("*(" + M("ve") + "=\"да\")") },
+                    new object[] { e == null ? "" : (object)(double)e.InVe, blank + "SUMPRODUCT((" + stage("AF") + "=" + a + ")*(" + stage("AG") + "<>\"\")))" },
+                    new object[] { e == null ? "" : (object)(double)e.Presented, count(inStage) },
                     new object[] { e == null ? "" : (object)(double)e.Missing, blank + "MAX(0,D" + r + "-E" + r + "))" },
                     new object[] { e == null ? "" : (object)(double)e.NotInVe, count("*(" + M("ve") + "<>\"да\")") },
-                    new object[] { e == null ? "" : (object)(double)e.Checked, count("*(" + M("ve") + "=\"да\")*(" + M("status") + "<>\"не проверен\")") },
+                    new object[] { e == null ? "" : (object)(double)e.Checked, count(inStage + checkedSet) },
                     new object[] { e == null ? "" : (object)(double)e.Remarks, count("*(" + M("status") + "=\"замечания\")") },
                     new object[] { e == null ? "" : (object)(double)e.NotAgreed, count("*(" + M("status") + "=\"не согласован ТЭ\")") },
                     new object[] { e == null ? "" : (object)(double)e.Ready, count("*(" + M("status") + "=\"готово к ВПР\")") },
@@ -474,10 +477,9 @@ namespace ReviewMerge {
                     new object[] { e == null ? "" : e.Act, act },
                     new object[] { e == null ? "" : e.ActVe, look("N") },
                     new object[] { e == null ? "" : e.Vpr, look("R") },
-                    // The day of the last current set when every current set has a reviewer and a date (ТЭ too); who checked that set.
-                    // A date the program does not read (text, a number outside 2000–2199) leaves the element open; AGGREGATE skips the text of other rows.
-                    new object[] { e == null || !e.Date.HasValue ? "" : (object)e.Date.Value, blank + "IF(SUMPRODUCT(" + live + ")=SUMPRODUCT(" + live + "*ISNUMBER(" + date + ")*(" + date + ">=36526)*(" + date + "<109575)*(" + M("who") + "<>\"\")),IFERROR(_xlfn.AGGREGATE(14,6," + date + "/(" + live + "),1),0),\"\"))" },
-                    new object[] { e == null ? "" : e.Who, "IF(OR(" + a + "=\"\",N(P" + r + ")=0),\"\",IFERROR(LOOKUP(2,1/((" + M("elkey") + "=" + a + ")*(" + M("latest") + "=1)*(" + M("date") + "=P" + r + "))," + M("who") + "),\"\"))" },
+                    // Use the same stage-list totals as the element's progress columns, then find the last required review.
+                    new object[] { e == null || !e.Date.HasValue ? "" : (object)e.Date.Value, blank + "IF(AND(D" + r + ">0,E" + r + "=D" + r + ",H" + r + "=D" + r + "),IFERROR(_xlfn.AGGREGATE(14,6," + date + "/(" + live + inStage + "),1),\"\"),\"\"))" },
+                    new object[] { e == null ? "" : e.Who, "IF(OR(" + a + "=\"\",N(P" + r + ")=0),\"\",IFERROR(LOOKUP(2,1/(" + live + inStage + "*(" + date + "=P" + r + "))," + who + "),\"\"))" },
                     new object[] { e == null ? "" : (object)(double)e.Expert, count("*(" + M("who") + "=\"" + RdBook.Expert + "\")") } };
                 for (int i = 0; i < cells.Length; i++) sh.Set(r, i + 1, cells[i][0], i == 1 ? name : i == 15 ? day : formula, (string)cells[i][1]);
             }
@@ -582,7 +584,7 @@ namespace ReviewMerge {
                 for (int k = 0; k < 4; k++) sh.Set(4, c + k, k > 0 ? null : (string)item[2] + "\n" + (string)item[3] + item[5], Rs(12, true, color: (string)item[1]), k > 0 ? null : "\"" + item[2] + "\"&CHAR(10)&\"" + item[3] + "\"&(" + item[4] + ")");
             }
             // Header: three rows like PD, «элементов» and «комплектов» in place of «коробов» and «томов».
-            string[] blocks = { "Всего", "Проверено", "Осталось проверить", "Проверено за сутки" };
+            string[] blocks = { "В реестре проверки", "Проверено", "Осталось проверить", "Проверено за сутки" };
             for (int r = 5; r <= 7; r++) for (int c = 1; c <= 19; c++) {
                 object text = null;
                 if (r == 5 && c <= 3) text = new[] { "Этап", "Дата / проверяющий", "Время" }[c - 1];

@@ -133,7 +133,7 @@ assert mv.cell(codes['Д1'], COL['Видов замечаний']).value == 0 an
 assert all(str(m.cell(r, COL[k]).value).startswith('=') for r in range(7, 7 + 6 + 50) for k in ('Сверка с ВЭ РД', 'Статус комплекта', 'Действующая редакция', 'Элемент строки'))
 assert '$D$7:$D$62' in m.cell(7, COL['Действующая редакция']).value, m.cell(7, COL['Действующая редакция']).value
 
-# «Элементы»: an element is finished on the day of its last current set, by whoever checked it — ТЭ too.
+# «Элементы»: an element is finished on the day of the last required review, by whoever did it — ТЭ too.
 e, ev = wb['Элементы'], cached['Элементы']
 val = lambda x: '' if x is None else x
 elements = {ev.cell(r, 1).value: [val(ev.cell(r, c).value) for c in (4, 5, 8, 9, 11, 12, 13, 16, 17, 18)] for r in range(6, 9)}
@@ -346,6 +346,34 @@ rel = load_workbook(repeated, data_only=True)['Элементы']
 assert [rel.cell(6, c).value for c in (1, 4, 5, 8, 9)] == ['1.1', 3, 2, 2, 1], [rel.cell(6, c).value for c in (1, 4, 5, 8, 9)]
 assert_sums(repeated)
 
+# A checked subset of an element does not complete it; a later review of an extra set does not get the credit.
+def separate_element_header(wb):
+    stage = wb['Ведомость']
+    stage.insert_rows(10)
+    for c in (1, 2):
+        stage.cell(10, c, stage.cell(11, c).value)
+        stage.cell(11, c).value = None
+
+
+partial = form(B / 'Неполный элемент.xlsx', [row('Т1', '1.2', who='Борис', date=D(6)), row('Лишний', who='Вера', date=D(8))], extra=separate_element_header)
+undated = form(B / 'Без даты проверки.xlsx', [row('Т2', '1.2', who='Анна')])
+completed = form(B / 'С датой проверки.xlsx', [row('Т2', '1.2', who='Анна', date=D(7))])
+for sources, expected, total in [
+    ([], (2, 1, 1, 1, 1, 'неполный комплект', None, None), 0),
+    ([undated], (2, 2, 0, 1, 1, 'расхождение с ВЭ РД', None, None), 0),
+    ([completed], (2, 2, 0, 1, 2, 'расхождение с ВЭ РД', D(7), 'Анна'), 1),
+]:
+    progress = build(partial, *sources)
+    assert progress['Boxes'] == total and progress['Elements'] == 1, progress
+    pw = load_workbook(partial, data_only=True)
+    actual = tuple(pw['Элементы'].cell(6, c).value for c in (4, 5, 6, 7, 8, 12, 16, 17))
+    assert actual == expected, actual
+    sv = pw['СВОД']
+    assert sv['D5'].value == 'В реестре проверки'
+    last = next(r for r in range(8, sv.max_row + 1) if sv.cell(r, 2).value == D(8))
+    assert tuple(sv.cell(last, c).value for c in (4, 8, 12, 16)) == (1, total, 1 - total, 0)
+    assert_sums(partial)
+
 # Dates the program does not read — text, a number outside 2000–2199 — leave their set unchecked without breaking other elements; a deadline
 # beyond Excel dates gives no priority instead of an error.
 odd = form(B / 'Даты.xlsx', [row('К1', '1.1', who='Анна', date=D(5), due=3000000), row('К2', who='Анна', date=D(6)), row('К3', who='ТЭ'),
@@ -354,6 +382,7 @@ dated = build(odd)
 assert 'error' not in dated and sum('Дата проверки не распознана' in p for p in dated['ProblemList']) == 2, dated
 ov = load_workbook(odd, data_only=True)
 assert ov[MAIN].cell(7, DUE['Приоритет проверки ']).value is None
+assert ov['Элементы']['H7'].value == 0
 assert [ov['Элементы'].cell(r, 16).value for r in (6, 7)] == [D(6), None] and ov['Элементы'].cell(6, 17).value == 'ТЭ'
 assert '_xlfn.AGGREGATE(14,6,' in load_workbook(odd)['Элементы'].cell(6, 16).value
 ost = ov['Статистика']; assert {ost.cell(r, 1).value: ost.cell(r, 2).value for r in range(6, 12)}['Проверено по состоянию на дату отчёта (как в «СВОД»)'] == 3
