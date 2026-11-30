@@ -481,6 +481,46 @@ def test_reviewer_histories_and_global_totals():
     assert hashlib.sha256(source.read_bytes()).hexdigest() == digest
 
 
+def test_total_volumes_only_in_checked_boxes():
+    source, target = B / 'boxed-volume-source.xlsx', B / 'boxed-volumes.xlsx'
+    artificial_source(source)
+    w = load_workbook(source)
+    w['Справка по томам']['B2'] = None
+    for row in w[MAIN].iter_rows(min_row=7):
+        if row[2].value == 'Первый том':
+            row[11].value = '12, 12а'
+        elif row[2].value == 'Поздний том':
+            row[11].value = None
+    w.save(source)
+    w.close()
+    run(target, source)
+
+    cached = load_workbook(target, data_only=True)
+    summary = cached['СВОД']
+    # October 4 totals: three distinct, fully checked volumes in boxes.
+    # The first volume belongs to two boxes, and the shared volume has two parts and an ИУЛ.
+    for day, expected in ((datetime(2026, 10, 1), (3, 1, 2, 1)),
+                          (datetime(2026, 10, 3), (3, 3, 0, 0)),
+                          (AS_OF, (3, 3, 0, 0))):
+        row = next(r for r in range(8, summary.max_row + 1) if summary.cell(r, 2).value == day)
+        actual = tuple(summary.cell(row, c).value for c in (6, 10, 14, 18))
+        assert actual == expected, (day, actual)
+    assert summary.cell(row, 11).value == 100
+    work = cached['Итоги работы']
+    total = next(c.column for c in work[4] if c.value == 'ВСЕГО')
+    assert work.cell(6, total + 1).value == 4, 'work totals include the review without a box'
+    cached.close()
+
+    # When a project-act total was entered in the reference sheet, use it as the target.
+    w = load_workbook(target)
+    w['Справка по томам']['B2'] = 100
+    w.save(target)
+    w.close()
+    run(target, target, AS_OF, '--recalculate-history')
+    with_values = load_workbook(target, data_only=True)['СВОД']
+    assert tuple(with_values.cell(row, c).value for c in (6, 10, 14)) == (100, 3, 97)
+
+
 def test_box_assignment_override_and_cancel():
     target = B / 'box-assignment.xlsx'
     artificial_source(target)
@@ -667,6 +707,7 @@ def test_only_unqualified_reviewers():
 if __name__ == '__main__':
     test_layout_migration()
     test_reviewer_histories_and_global_totals()
+    test_total_volumes_only_in_checked_boxes()
     test_box_assignment_override_and_cancel()
     test_no_reviewers()
     test_same_surname_reference_reviewer()

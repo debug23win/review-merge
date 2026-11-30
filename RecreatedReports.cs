@@ -150,9 +150,14 @@ namespace ReviewMerge {
             string bd="'Справка по томам'!"+LocalRange(6,l.ManifestStart,l.ManifestEnd),bf="'Справка по томам'!"+LocalRange(8,l.ManifestStart,l.ManifestEnd);
             string cutoff="'Справка по томам'!$"+MergeEngine.ExcelColumn(h+1)+"$1";
             Func<string,string> exact=s=>Literal(s.Replace("~","~~").Replace("*","~*").Replace("?","~?"));
-            object rb=Value(At(l.Previous,1,2)),rv=Value(At(l.Previous,2,2));double totalBoxes=rb is double?(double)rb:l.BoxCount,totalVolumes=rv is double?(double)rv:l.Volumes.Count(v=>v.IsVolume);
+            double? plannedVolumes=Value(At(l.Previous,2,2)) as double?;
+            double totalBoxes=(Value(At(l.Previous,1,2)) as double?)??l.BoxCount,totalVolumes=plannedVolumes??l.Volumes.Count(v=>v.IsVolume);
+            double volumesInBoxes=plannedVolumes??l.Volumes.Count(v=>v.IsVolume&&v.Boxes.Count>0&&v.Date.HasValue&&v.Date.Value<=asOf.ToOADate());
             string tb="IF(ISNUMBER('Справка по томам'!$B$1),'Справка по томам'!$B$1,"+RegisterBoxes()+")";
-            string tv="IF(ISNUMBER('Справка по томам'!$B$2),'Справка по томам'!$B$2,COUNTIF("+isv+",1))";
+            string planned="IF(ISNUMBER('Справка по томам'!$B$2),'Справка по томам'!$B$2,",inBox=","+range(39,vl)+",\"?*\"";
+            string tv=planned+"COUNTIF("+isv+",1))";
+            string boxVolumeTotal=planned+"COUNTIFS("+isv+",1,"+vd+",\">0\","+vd+",\"<=\"&"+cutoff+inBox+"))";
+            const int BoxedVolumes=21;
             // Membership is based on a fully checked volume anywhere in the history, not
             // activity on the selected day. Standalone IULs and incomplete volumes do not qualify.
             var people=l.Volumes.Where(v=>v.IsVolume&&v.Date.HasValue&&v.Date.Value>0).Select(v=>StatKeyOf(v.Who)).Where(n=>n!="").Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n=>n,StringComparer.CurrentCulture).ToList();
@@ -164,13 +169,17 @@ namespace ReviewMerge {
                 Func<int,bool> file=i=>inDay(dates[i])&&(who==""||string.Equals(StatKeyOfRaw(result.Rows[i].Values[8]),who,StringComparison.OrdinalIgnoreCase));
                 Func<int,bool> dated=i=>inDay(l.Volumes[i].Date)&&(who==""||string.Equals(StatKeyOf(l.Volumes[i].Who),who,StringComparison.OrdinalIgnoreCase));
                 Func<int,bool> volume=i=>l.Volumes[i].IsVolume&&dated(i);
-                if(kind==0)return Tuple.Create(totalBoxes,tb);if(kind==1)return Tuple.Create(totalVolumes,tv);
+                if(kind==0)return Tuple.Create(totalBoxes,tb);if(kind==1)return Tuple.Create(volumesInBoxes,boxVolumeTotal);
                 if(kind==2){
                     var raw=l.Names.Values.Concat(l.People.Values).Where(n=>string.Equals(StatKeyOf(n),who,StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();if(who!=""&&raw.Count==0)raw.Add(who);
                     string formula=who==""?"COUNTIFS("+dateCriteria(bd)+")":"SUM("+string.Join(",",raw.Select(n=>"COUNTIFS("+dateCriteria(bd)+","+bf+","+exact(n)+")"))+")";
                     double count=l.Completed.Count(p=>inDay(p.Value)&&(who==""||string.Equals(StatKeyOf(l.CompletedBy[p.Key]),who,StringComparison.OrdinalIgnoreCase)));return Tuple.Create(count,formula);
                 }
-                if(kind==3||kind==7||kind==9){string extra=kind==7?","+vi+",1":"";return Tuple.Create((double)Enumerable.Range(0,l.Volumes.Count).Count(i=>volume(i)&&(kind!=7||l.Volumes[i].Issue==1)),"COUNTIFS("+dateCriteria(vd)+","+isv+",1"+vwho+extra+")");}
+                if(kind==3||kind==7||kind==9||kind==BoxedVolumes){
+                    string extra=kind==7?","+vi+",1":kind==BoxedVolumes?inBox:"";
+                    double count=Enumerable.Range(0,l.Volumes.Count).Count(i=>volume(i)&&(kind!=7||l.Volumes[i].Issue==1)&&(kind!=BoxedVolumes||l.Volumes[i].Boxes.Count>0));
+                    return Tuple.Create(count,"COUNTIFS("+dateCriteria(vd)+","+isv+",1"+vwho+extra+")");
+                }
                 if(kind==4)return Tuple.Create((double)result.Documents,"COUNTA("+range(11,fl)+")");
                 if(kind==5||kind==6||kind==8){string extra=kind==6?","+fi+",1":"";return Tuple.Create((double)Enumerable.Range(0,result.Rows.Count).Count(i=>file(i)&&(kind!=6||issues[i]==1)),"COUNTIFS("+fv+",1,"+dateCriteria(fd)+fwho+extra+")");}
                 // Remark types also count a standalone ИУЛ, which is a checked file but not a volume.
@@ -202,11 +211,12 @@ namespace ReviewMerge {
             double open=days.Where(d=>d<=asOf.ToOADate()).DefaultIfEmpty(days[days.Count-1]).Max();
             foreach(double serial in days){int summary=mr;bool gray=di++%2==1;var names=people;
                 for(int n=-1;n<names.Count;n++){int r=mr++;bool summaryRow=n<0;string who=summaryRow?"":names[n],day=summaryRow?"$B"+r:"$B$"+summary;main.Set(r,2,summaryRow?(object)serial:who,RecreatedStyle(black,summaryRow,summaryRow?df:0,gray));if(NameHeight(who,201,false)>0)main.Heights[r]=NameHeight(who,201,false);main.Set(r,3,17.0/24,RecreatedStyle(black,summaryRow,20,gray));
-                    for(int j=0;j<2;j++){double denominator=j==0?totalBoxes:totalVolumes;string denom=j==0?tb:tv;
-                        pair(main,r,8+j*2,2+j,serial,day,who,false,summaryRow,gray,denominator,denom);pair(main,r,16+j*2,2+j,serial,day,who,true,summaryRow,gray,denominator,denom);
+                    for(int j=0;j<2;j++){double denominator=j==0?totalBoxes:volumesInBoxes;string denom=j==0?tb:boxVolumeTotal;int checkedKind=j==0?2:BoxedVolumes;
+                        pair(main,r,8+j*2,checkedKind,serial,day,who,false,summaryRow,gray,denominator,denom);pair(main,r,16+j*2,checkedKind,serial,day,who,true,summaryRow,gray,denominator,denom);
                         if(summaryRow){
                             pair(main,r,4+j*2,j,serial,day,who,false,true,gray,denominator,denom);
-                            int c=12+j*2;main.Set(r,c,serial>asOf.ToOADate()?(object)"":denominator-metric(2+j,serial,day,who,false).Item1,RecreatedStyle(red,true,1,gray),"IF("+day+">"+cutoff+",\"\","+MergeEngine.ExcelColumn(4+j*2)+r+"-"+MergeEngine.ExcelColumn(8+j*2)+r+")");main.Set(r,c+1,serial>asOf.ToOADate()?(object)"":denominator>0?(denominator-metric(2+j,serial,day,who,false).Item1)/denominator*100:0,RecreatedStyle(red,true,RecreatedDecimal,gray,size:10),"IF("+day+">"+cutoff+",\"\",IFERROR("+MergeEngine.ExcelColumn(c)+r+"/("+denom+")*100,0))");
+                            double remaining=denominator-metric(checkedKind,serial,day,who,false).Item1;
+                            int c=12+j*2;main.Set(r,c,serial>asOf.ToOADate()?(object)"":remaining,RecreatedStyle(red,true,1,gray),"IF("+day+">"+cutoff+",\"\","+MergeEngine.ExcelColumn(4+j*2)+r+"-"+MergeEngine.ExcelColumn(8+j*2)+r+")");main.Set(r,c+1,serial>asOf.ToOADate()?(object)"":denominator>0?remaining/denominator*100:0,RecreatedStyle(red,true,RecreatedDecimal,gray,size:10),"IF("+day+">"+cutoff+",\"\",IFERROR("+MergeEngine.ExcelColumn(c)+r+"/("+denom+")*100,0))");
                         }else foreach(int c in new[]{4+j*2,5+j*2,12+j*2,13+j*2})main.Set(r,c,null,RecreatedStyle(black,false,0,gray));
                     }for(int b=0;b<4;b++)colorCells(main,r,4+b*4,7+b*4,new[]{gold,green,red,blue}[b]);
                 }group(main,summary+1,mr-1,"",serial!=open);if(names.Count>0&&serial!=open)main.Templates[summary]=new XElement(N+"row",new XAttribute("r",summary),new XAttribute("collapsed",1));
