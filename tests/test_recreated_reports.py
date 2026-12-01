@@ -511,6 +511,14 @@ def test_total_volumes_only_in_checked_boxes():
     assert work.cell(6, total + 1).value == 4, 'work totals include the review without a box'
     cached.close()
 
+    run(target, target, AS_OF, '--recalculate-history', '--count-all-volumes')
+    cached = load_workbook(target, data_only=True)
+    summary = cached['СВОД']
+    assert tuple(summary.cell(row, c).value for c in (6, 10, 11, 14)) == (8, 4, 50, 4)
+    october3 = next(r for r in range(8, summary.max_row + 1) if summary.cell(r, 2).value == datetime(2026, 10, 3))
+    assert summary.cell(october3, 18).value == 1, 'a completed volume without a box counts on its check date'
+    cached.close()
+
     # When a project-act total was entered in the reference sheet, use it as the target.
     w = load_workbook(target)
     w['Справка по томам']['B2'] = 100
@@ -519,6 +527,11 @@ def test_total_volumes_only_in_checked_boxes():
     run(target, target, AS_OF, '--recalculate-history')
     with_values = load_workbook(target, data_only=True)['СВОД']
     assert tuple(with_values.cell(row, c).value for c in (6, 10, 14)) == (100, 3, 97)
+    with_values.parent.close()
+    run(target, target, AS_OF, '--recalculate-history', '--count-all-volumes')
+    with_values = load_workbook(target, data_only=True)['СВОД']
+    assert tuple(with_values.cell(row, c).value for c in (6, 10, 14)) == (100, 4, 96)
+    with_values.parent.close()
 
 
 def test_box_assignment_override_and_cancel():
