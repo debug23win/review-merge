@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
@@ -11,6 +12,7 @@ namespace ReviewMerge {
     public sealed partial class XlsxWriter {
         const string CalculationMarker="ReviewMerge.FirstDates.v3";
         const string ReceivedTotalsMarker="ReviewMerge.ReceivedTotals.v1";
+        const string LegacyReviewersSheet="Проверяющие";
         const int ReceivedTotalsColumn=5;
         const int AssignedBoxReviewer=51,AssignedBoxDate=52,SavedBoxText=53,SavedBoxList=54,
             EstimateFile=55,EstimateVolume=56,HelperWidth=57,MinSlots=7,SpareDays=2,SparePeople=2,SpareBoxes=3;
@@ -88,6 +90,10 @@ namespace ReviewMerge {
             var header=new XDocument(new XElement(N+"worksheet",data));Rules.NumberCells(header);return header;
         }
         bool BlankReceivedTotal(XElement cell) {return cell==null||cell.Element(N+"f")==null&&Text(Value(cell))=="";}
+        bool IsGeneratedReferenceHeader(XDocument header) {
+            return HelperStart(header)>0&&XlsxReader.Normal(Value(At(header,1,1)))=="КОРОБОВ ПОЛУЧЕНО"&&
+                XlsxReader.Normal(Value(At(header,2,1)))=="ТОМОВ ПО ПРОЕКТУ АКТА";
+        }
         void ReadReceivedTotals(ReferenceLayout layout,string standardPath) {
             var boxesCell=At(layout.Previous,1,2);var volumesCell=At(layout.Previous,2,2);
             layout.ReceivedBoxes=Value(boxesCell) as double?;layout.ReceivedVolumes=Value(volumesCell) as double?;
@@ -102,8 +108,7 @@ namespace ReviewMerge {
                 string path=PathFor((string)sheet.Attribute("name"));
                 if(path==standardPath||path==null||!entries.ContainsKey(path))continue;
                 var header=ReferenceHeader(path);
-                if(HelperStart(header)==0||XlsxReader.Normal(Value(At(header,1,1)))!="КОРОБОВ ПОЛУЧЕНО"||
-                    XlsxReader.Normal(Value(At(header,2,1)))!="ТОМОВ ПО ПРОЕКТУ АКТА")continue;
+                if(!IsGeneratedReferenceHeader(header))continue;
                 double? boxes=needBoxes?Value(At(header,1,2)) as double?:null;
                 double? volumes=needVolumes?Value(At(header,2,2)) as double?:null;
                 if(boxes.HasValue||volumes.HasValue)plans.Add(Tuple.Create(boxes,volumes));
@@ -112,6 +117,74 @@ namespace ReviewMerge {
             var plan=plans.Single();
             layout.ReceivedBoxes=layout.ReceivedBoxes??plan.Item1;layout.ReceivedVolumes=layout.ReceivedVolumes??plan.Item2;
             layout.ReceivedTotalsMigrated=true;
+        }
+
+        static bool CouldReadLegacyReviewers(string text) {
+            return text.IndexOf(LegacyReviewersSheet,StringComparison.OrdinalIgnoreCase)>=0||
+                text.IndexOf("INDIRECT",StringComparison.OrdinalIgnoreCase)>=0;
+        }
+
+        static bool CouldReadLegacyReviewers(byte[] xml) {
+            using(var reader=new StreamReader(new MemoryStream(xml),Encoding.UTF8,true)) {
+                var buffer=new char[32768];string tail="";int length;
+                while((length=reader.Read(buffer,0,buffer.Length))>0) {
+                    string text=tail+new string(buffer,0,length);
+                    if(CouldReadLegacyReviewers(text))return true;
+                    tail=text.Substring(Math.Max(0,text.Length-LegacyReviewersSheet.Length));
+                }
+            }
+            return false;
+        }
+
+        string UnusedLegacyReviewersPath() {
+            if(!options.LightweightSummary||options.KeepLegacyReport)return null;
+            string path=PathFor(LegacyReviewersSheet);
+            if(path==null||path==mainPath||!IsGeneratedReferenceHeader(ReferenceHeader(path)))return null;
+            int index=SheetIndex(LegacyReviewersSheet);
+            var names=book.Root.Element(N+"definedNames");
+            string[] localNames={"_xlnm.Print_Area","_xlnm.Print_Titles","_xlnm._FilterDatabase"};
+            if(names!=null&&names.Elements(N+"definedName").Any(n=>CouldReadLegacyReviewers(n.Value)&&
+                !((int?)n.Attribute("localSheetId")==index&&localNames.Contains((string)n.Attribute("name")))))return null;
+            string[] parts={"xl/worksheets/","xl/charts/","xl/tables/","xl/pivotTables/","xl/pivotCache/"};
+            if(entries.Any(e=>e.Key!=path&&e.Key.EndsWith(".xml",StringComparison.Ordinal)&&parts.Any(p=>e.Key.StartsWith(p,StringComparison.Ordinal))&&
+                CouldReadLegacyReviewers(e.Value)))return null;
+            return path;
+        }
+
+        // Keep the old reference and its cached values. Its generated helpers no longer need to evaluate on open.
+        int CacheLegacyReviewersCalculations(XDocument doc) {
+            int helper=HelperStart(doc);
+            var columns=doc.Root.Element(N+"cols");
+            if(helper==0||columns==null)return 0;
+            var hidden=columns.Elements(N+"col").FirstOrDefault(c=>(int?)c.Attribute("min")==helper&&
+                ((string)c.Attribute("hidden")=="1"||(string)c.Attribute("hidden")=="true"));
+            int end=hidden==null?0:(int?)hidden.Attribute("max")??0;
+            if(end<helper||end>=helper+HelperWidth)return 0;
+
+            var formulas=doc.Root.Element(N+"sheetData").Descendants(N+"f").ToList();
+            Func<XElement,bool> eligible=f=>{
+                int column=Column((string)f.Parent.Attribute("r"));
+                string type=(string)f.Attribute("t");
+                var value=f.Parent.Element(N+"v");
+                bool hasCache=value!=null&&(value.Value!=""||(string)f.Parent.Attribute("t")=="str");
+                return column>=helper&&column<=end&&hasCache&&(type==null||type=="normal"||type=="shared");
+            };
+            var skipShared=new HashSet<string>(formulas.Where(f=>(string)f.Attribute("t")=="shared"&&!eligible(f))
+                .Select(f=>(string)f.Attribute("si")));
+            int cached=0;
+            foreach(var formula in formulas.Where(eligible)) {
+                string shared=(string)formula.Attribute("si");
+                if((string)formula.Attribute("t")=="shared"&&(shared==null||skipShared.Contains(shared)))continue;
+                var cell=formula.Parent;
+                formula.Remove();
+                if((string)cell.Attribute("t")=="str") {
+                    var value=cell.Element(N+"v");
+                    cell.SetAttributeValue("t","inlineStr");
+                    value.ReplaceWith(new XElement(N+"is",new XElement(N+"t",new XAttribute(XNamespace.Xml+"space","preserve"),value.Value)));
+                }
+                cached++;
+            }
+            return cached;
         }
         string NamesRange(int h){return "$"+MergeEngine.ExcelColumn(h+45)+"$7:$"+MergeEngine.ExcelColumn(h+47)+"$"+Math.Max(7,referenceLayout.NameTable.Count+6);}
         string StatKeyOf(string who){string key;return string.IsNullOrEmpty(who)?"":referenceLayout.StatKeys.TryGetValue(who,out key)?key:who;}

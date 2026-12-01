@@ -42,6 +42,8 @@ class UiTest {
         if(Get<RadioButton>("rdMode").Checked?allVolumes.Visible:!allVolumes.Visible||!Inside(allVolumes))errors.Add("invalid placement of the count all volumes checkbox");
         var carry=Get<CheckBox>("carryForwardRemarks");
         if(Get<RadioButton>("rdMode").Checked?carry.Visible:!carry.Visible||!Inside(carry))errors.Add("invalid placement of the carry forward remarks checkbox");
+        var light=Get<CheckBox>("lightweightSummary");
+        if(Get<RadioButton>("rdMode").Checked?light.Visible:!light.Visible||!Inside(light))errors.Add("invalid placement of the lightweight summary checkbox "+light.Bounds+" in "+light.Parent.ClientSize);
         if(!Inside(link)||link.Width<link.GetPreferredSize(Size.Empty).Width-1)errors.Add("forget link "+link.Bounds);
         int n=0;foreach(var b in Get<List<Button>>("editingButtons")){n++;if(b.Visible&&!Inside(b))errors.Add("button "+n+" clipped "+b.Bounds);}
         // A window as low as the working area of 1920x1080 at 150 %: the list and the log keep about four rows and the page scrolls.
