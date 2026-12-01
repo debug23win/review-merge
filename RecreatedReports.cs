@@ -150,8 +150,8 @@ namespace ReviewMerge {
             string bd="'Справка по томам'!"+LocalRange(6,l.ManifestStart,l.ManifestEnd),bf="'Справка по томам'!"+LocalRange(8,l.ManifestStart,l.ManifestEnd);
             string cutoff="'Справка по томам'!$"+MergeEngine.ExcelColumn(h+1)+"$1";
             Func<string,string> exact=s=>Literal(s.Replace("~","~~").Replace("*","~*").Replace("?","~?"));
-            double? plannedVolumes=Value(At(l.Previous,2,2)) as double?;
-            double totalBoxes=(Value(At(l.Previous,1,2)) as double?)??l.BoxCount,totalVolumes=plannedVolumes??l.Volumes.Count(v=>v.IsVolume);
+            double? plannedVolumes=l.ReceivedVolumes;
+            double totalBoxes=l.ReceivedBoxes??l.BoxCount,totalVolumes=plannedVolumes??l.Volumes.Count(v=>v.IsVolume);
             string tb="IF(ISNUMBER('Справка по томам'!$B$1),'Справка по томам'!$B$1,"+RegisterBoxes()+")";
             string planned="IF(ISNUMBER('Справка по томам'!$B$2),'Справка по томам'!$B$2,",inBox=","+range(39,vl)+",\"?*\"";
             string tv=planned+"COUNTIF("+isv+",1))";

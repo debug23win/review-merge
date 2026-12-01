@@ -481,6 +481,41 @@ def test_reviewer_histories_and_global_totals():
     assert hashlib.sha256(source.read_bytes()).hexdigest() == digest
 
 
+def test_preserve_plan_from_renamed_reference():
+    for existing, expected_boxes in ((False, 20), (True, 35)):
+        target = B / ('renamed-reference-%s.xlsx' % existing)
+        artificial_source(target)
+        w = load_workbook(target)
+        renamed = w['Справка по томам']
+        renamed.title = 'Проверяющие'
+        renamed['CR1'] = 'ReviewMerge.FirstDates.v3'
+        if existing:
+            current = w.create_sheet('Справка по томам')
+            current['A1'], current['B1'] = 'Коробов получено', expected_boxes
+            current['A2'] = 'Томов по проекту акта'
+        w.save(target)
+        w.close()
+
+        run(target, target, AS_OF, '--recalculate-history', '--count-all-volumes')
+        w = load_workbook(target, data_only=True)
+        ref, legacy, summary = (w[name] for name in ('Справка по томам', 'Проверяющие', 'СВОД'))
+        assert (legacy['B1'].value, legacy['B2'].value) == (20, 100)
+        assert (ref['B1'].value, ref['B2'].value) == (expected_boxes, 100)
+        row = next(r for r in range(8, summary.max_row + 1) if summary.cell(r, 2).value == AS_OF)
+        assert tuple(summary.cell(row, c).value for c in (4, 6, 8, 10, 12, 14)) == (expected_boxes, 100, 6, 4, expected_boxes-6, 96)
+        w.close()
+
+        w = load_workbook(target)
+        w['Справка по томам']['B2'] = None
+        w.save(target)
+        w.close()
+        run(target, target, AS_OF, '--recalculate-history', '--count-all-volumes')
+        w = load_workbook(target, data_only=True)
+        assert w['Справка по томам']['B2'].value is None, 'the current plan can be cleared after import'
+        assert w['СВОД'].cell(row, 6).value == 8
+        w.close()
+
+
 def test_total_volumes_only_in_checked_boxes():
     source, target = B / 'boxed-volume-source.xlsx', B / 'boxed-volumes.xlsx'
     artificial_source(source)
@@ -720,6 +755,7 @@ def test_only_unqualified_reviewers():
 if __name__ == '__main__':
     test_layout_migration()
     test_reviewer_histories_and_global_totals()
+    test_preserve_plan_from_renamed_reference()
     test_total_volumes_only_in_checked_boxes()
     test_box_assignment_override_and_cancel()
     test_no_reviewers()

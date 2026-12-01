@@ -1,13 +1,17 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Xml;
 using System.Xml.Linq;
 
 namespace ReviewMerge {
     public sealed partial class XlsxWriter {
         const string CalculationMarker="ReviewMerge.FirstDates.v3";
+        const string ReceivedTotalsMarker="ReviewMerge.ReceivedTotals.v1";
+        const int ReceivedTotalsColumn=5;
         const int AssignedBoxReviewer=51,AssignedBoxDate=52,SavedBoxText=53,SavedBoxList=54,HelperWidth=55,MinSlots=7,SpareDays=2,SparePeople=2,SpareBoxes=3;
         sealed class VolumeRecord {public string List="",Who,Raw="",Kind="";public List<string> Boxes=new List<string>();public double? Date;public int Issue,Resolved;public bool IsVolume=true;}
         // One day of the reference sheet: box slots, the "boxes / volumes" total and the note column. A spare day gets a date when a new date appears in the main sheet.
@@ -15,6 +19,8 @@ namespace ReviewMerge {
         sealed class Person {public string Name;public int Row;public bool FromSheet,Used;}
         sealed class ReferenceLayout {
             public XDocument Previous;
+            public double? ReceivedBoxes,ReceivedVolumes;
+            public bool ReceivedTotalsMigrated;
             // Totals: the rows "ИТОГО проверено коробов / томов" below the reviewers; OldDayEnd is the last row of reviewers and totals in the previous sheet.
             public int Helper,End,OldHelper,OldEnd,OldTotals=42,OldDayEnd=43,Totals=42,ManifestStart,BoxEnd,ManifestEnd,BoxCount,OldBlocksEnd=1,BlocksEnd=1,Shift,ManifestColumn=5,OldStart;
             // A sheet of this version: its generated cells are formulas, so a typed value among them is user text.
@@ -69,6 +75,42 @@ namespace ReviewMerge {
             var marker=doc==null?null:doc.Root.Element(N+"sheetData").Elements(N+"row").Where(e=>(int)e.Attribute("r")==1).Elements(N+"c").FirstOrDefault(e=>Text(Value(e)).StartsWith("ReviewMerge.FirstDates.v",StringComparison.Ordinal));
             return marker==null?0:Column((string)marker.Attribute("r"));
         }
+        XDocument ReferenceHeader(string path) {
+            var data=new XElement(N+"sheetData");
+            using(var stream=new MemoryStream(entries[path]))
+            using(var reader=XmlReader.Create(stream,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null})) {
+                if(reader.ReadToFollowing("sheetData",N.NamespaceName)&&reader.ReadToDescendant("row",N.NamespaceName)) {
+                    for(int i=0;i<2&&reader.IsStartElement("row",N.NamespaceName);i++)data.Add((XElement)XNode.ReadFrom(reader));
+                }
+            }
+            var header=new XDocument(new XElement(N+"worksheet",data));Rules.NumberCells(header);return header;
+        }
+        bool BlankReceivedTotal(XElement cell) {return cell==null||cell.Element(N+"f")==null&&Text(Value(cell))=="";}
+        void ReadReceivedTotals(ReferenceLayout layout,string standardPath) {
+            var boxesCell=At(layout.Previous,1,2);var volumesCell=At(layout.Previous,2,2);
+            layout.ReceivedBoxes=Value(boxesCell) as double?;layout.ReceivedVolumes=Value(volumesCell) as double?;
+            layout.ReceivedTotalsMigrated=layout.OldHelper>0&&Text(Value(At(layout.Previous,1,layout.OldHelper+ReceivedTotalsColumn)))==ReceivedTotalsMarker;
+            if(layout.ReceivedTotalsMigrated)return;
+            bool needBoxes=BlankReceivedTotal(boxesCell),needVolumes=BlankReceivedTotal(volumesCell);
+            if(!needBoxes&&!needVolumes){layout.ReceivedTotalsMigrated=true;return;}
+
+            // A renamed generated reference can hold the manual plan. Read its first two rows without loading old calculations.
+            var plans=new HashSet<Tuple<double?,double?>>();
+            foreach(var sheet in book.Root.Element(N+"sheets").Elements(N+"sheet")) {
+                string path=PathFor((string)sheet.Attribute("name"));
+                if(path==standardPath||path==null||!entries.ContainsKey(path))continue;
+                var header=ReferenceHeader(path);
+                if(HelperStart(header)==0||XlsxReader.Normal(Value(At(header,1,1)))!="КОРОБОВ ПОЛУЧЕНО"||
+                    XlsxReader.Normal(Value(At(header,2,1)))!="ТОМОВ ПО ПРОЕКТУ АКТА")continue;
+                double? boxes=needBoxes?Value(At(header,1,2)) as double?:null;
+                double? volumes=needVolumes?Value(At(header,2,2)) as double?:null;
+                if(boxes.HasValue||volumes.HasValue)plans.Add(Tuple.Create(boxes,volumes));
+            }
+            if(plans.Count!=1)return;
+            var plan=plans.Single();
+            layout.ReceivedBoxes=layout.ReceivedBoxes??plan.Item1;layout.ReceivedVolumes=layout.ReceivedVolumes??plan.Item2;
+            layout.ReceivedTotalsMigrated=true;
+        }
         string NamesRange(int h){return "$"+MergeEngine.ExcelColumn(h+45)+"$7:$"+MergeEngine.ExcelColumn(h+47)+"$"+Math.Max(7,referenceLayout.NameTable.Count+6);}
         string StatKeyOf(string who){string key;return string.IsNullOrEmpty(who)?"":referenceLayout.StatKeys.TryGetValue(who,out key)?key:who;}
         string StatKeyOfRaw(object raw){string name=Rules.CleanName(raw),who;if(name=="")return "";if(!referenceLayout.Names.TryGetValue(name,out who))who=name;return StatKeyOf(who);}
@@ -120,6 +162,7 @@ namespace ReviewMerge {
         }
         ReferenceLayout PrepareReference(MergeResult result,List<double?> dates,List<int> issues,DateTime asOf,int minHelper) {
             string path=PathFor("Справка по томам");var layout=new ReferenceLayout{Previous=path==null?null:Xml(path)};var old=layout.Previous;layout.OldHelper=HelperStart(old);
+            ReadReceivedTotals(layout,path);
             layout.OldEnd=layout.OldHelper>0?Convert.ToInt32(Value(At(old,1,layout.OldHelper+4))??43,Inv):43;
             if(old!=null) {
                 ReadOldBlocks(layout);
@@ -288,6 +331,8 @@ namespace ReviewMerge {
             var first=l.OldBlocks.FirstOrDefault()??new DayBlock{Start=2,Slots=MinSlots};
             int label=StyleAt(old,12,1,bodyStyle),num=StyleAt(old,13,first.Total,intStyle),boxStyle=StyleAt(old,12,first.Start,bodyStyle),countStyle=StyleAt(old,13,first.Start,intStyle),head=StyleAt(old,9,first.Start,headStyle);
             if(old==null){g.Set(1,1,"Коробов получено",bodyStyle);g.Set(2,1,"Томов по проекту акта",bodyStyle);g.Set(8,1,"ФИО проверяющего",headStyle);}
+            if(l.ReceivedBoxes.HasValue&&BlankReceivedTotal(At(old,1,2)))g.Set(1,2,l.ReceivedBoxes.Value,StyleAt(old,1,2,intStyle));
+            if(l.ReceivedVolumes.HasValue&&BlankReceivedTotal(At(old,2,2)))g.Set(2,2,l.ReceivedVolumes.Value,StyleAt(old,2,2,intStyle));
             g.Set(3,1,"ИТОГО коробов проверить",bodyStyle);g.Set(4,1,"ИТОГО томов проверить",bodyStyle);g.Set(l.Totals,1,"ИТОГО проверено коробов",StyleAt(old,l.OldTotals,1,headStyle));g.Set(l.Totals+1,1,"ИТОГО проверено томов",StyleAt(old,l.OldTotals+1,1,headStyle));
             int title=l.ManifestStart-2,header=l.ManifestStart-1;g.Set(title,1,"УЧЁТ ПРОВЕРЕННЫХ КОРОБОВ",headStyle);
             string[] headers={"Вид","Короб","Томов в реестре","Проверено томов","Всего томов по описи","Дата проверки короба","Состояние","Проверил короб"};for(int c=0;c<headers.Length;c++)g.Set(header,c+1,headers[c],headStyle);g.Heights[header]=75;
@@ -379,6 +424,7 @@ namespace ReviewMerge {
             g.Set(3,2,receivedBoxes is double?(object)((double)receivedBoxes-completion.Count(v=>v.Value.HasValue)):"",intStyle,"IF(ISNUMBER(B1),B1-COUNTIF("+completed+",\">0\"),\"\")");
             g.Set(4,2,receivedVolumes is double?(object)((double)receivedVolumes-l.Volumes.Count(v=>v.IsVolume&&v.Date.HasValue)):"",intStyle,"IF(ISNUMBER(B2),B2-COUNTIFS("+dates+",\">0\""+isv+"),\"\")");
             g.Set(1,h,CalculationMarker,bodyStyle);g.Set(1,h+2,summaryReportEnd,intStyle);g.Set(1,h+3,l.ManifestStart,intStyle);g.Set(1,h+4,l.ManifestEnd,intStyle);
+            if(l.ReceivedTotalsMigrated)g.Set(1,h+ReceivedTotalsColumn,ReceivedTotalsMarker,bodyStyle);
             // A kept cell that would cover a generated one goes down to the first free row of its column; an empty one is dropped.
             foreach(var item in kept) {
                 int rn=item.Item1,col=item.Item2;Func<int,bool> taken=r=>g.Rows.ContainsKey(r)&&g.Rows[r].ContainsKey(col);
