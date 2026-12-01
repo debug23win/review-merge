@@ -13,7 +13,7 @@ namespace ReviewMerge {
     // «Элементы», «Статистика», «СВОД» and «Итоги проверки» — written again with formulas and the values Excel calculates from them.
     public sealed partial class XlsxWriter {
         const string Gold = "FF996600", Green = "FF00B050", Red = "FFFF0000", Blue = "FF0070C0", Black = "FF000000", Gray = "FFF2F2F2", Head = "FFD9E1F2", Soft = "FF808080", Ink = "FF404040", Hint = "FFC00000";
-        const string ReportFont = "Times New Roman", RdElementsSheet = "Элементы", RdStatisticsSheet = "Статистика", RdSummarySheet = "СВОД", Ved = "Ведомость";
+        const string ReportFont = "Times New Roman", RdElementsSheet = "Элементы", RdStatisticsSheet = "Статистика", Ved = "Ведомость";
         readonly Dictionary<string, int> rdParts = new Dictionary<string, int>(StringComparer.Ordinal);
         RdBook rd;
 
@@ -142,13 +142,15 @@ namespace ReviewMerge {
             using (var s = File.OpenRead(firstFile)) using (var z = new ZipArchive(s, ZipArchiveMode.Read)) foreach (var e in z.Entries) { using (var m = new MemoryStream()) using (var es = e.Open()) { es.CopyTo(m); entries[e.FullName] = m.ToArray(); } }
             book = Xml("xl/workbook.xml"); rels = Xml("xl/_rels/workbook.xml.rels"); types = Xml("[Content_Types].xml");
             var pr = book.Root.Element(N + "workbookPr"); if (pr != null && ((string)pr.Attribute("date1904") == "1" || (string)pr.Attribute("date1904") == "true")) throw new InvalidDataException("Сводный документ использует систему дат 1904. Нужна книга с системой дат 1900.");
+            PrepareSummaryTab(rd.MainName);
+            SaveRemarkSnapshot(null);
             SetupStyles();
             WriteRdMain(token); progress(60, "Комплекты объединены, формулы листа «" + rd.MainName + "» до строки " + rd.Last);
             WriteVedHelpers(token); ClearActs();
             rd.ElementsLast = 5 + Math.Max(60, rd.Elements.Count + 20);
             WriteRdElements(); WriteRdStatistics(); WriteRdSummary(asOf); WriteRdTotals(asOf);
             GrowMainReferences();
-            progress(85, "Пересозданы листы: СВОД, Итоги проверки, Статистика, Элементы.");
+            progress(85, "Пересозданы листы: " + summaryTab + ", Итоги проверки, Статистика, Элементы.");
             FinishRd(output, progress, token);
         }
 
@@ -493,8 +495,8 @@ namespace ReviewMerge {
             var sh = new RdSheet { Portrait = true }; var sets = rd.Sets.Where(s => s.Latest).ToList(); double report = rd.Days.Count == 0 ? 0 : rd.Days.Max();
             Titles(sh, "СТАТИСТИКА ПРОВЕРКИ РАБОЧЕЙ ДОКУМЕНТАЦИИ: СТАТУСЫ И ВИДЫ ЗАМЕЧАНИЙ", null);
             sh.Width(1, 1, 46); sh.Width(2, 8, 11);
-            sh.Set(4, 1, "По состоянию на:", Rs(11, true, h: "left", wrap: false)); sh.Set(4, 2, report, Thin(11, color: Ink, fill: Gray, fmt: "dd.mm.yyyy"), Sheet(RdSummarySheet) + "$U$2");
-            sh.Set(4, 3, "← дата отчёта с листа «СВОД»", Rs(9, color: Hint, h: "left", wrap: false));
+            sh.Set(4, 1, "По состоянию на:", Rs(11, true, h: "left", wrap: false)); sh.Set(4, 2, report, Thin(11, color: Ink, fill: Gray, fmt: "dd.mm.yyyy"), Sheet(summaryTab) + "$U$2");
+            sh.Set(4, 3, "← дата отчёта с листа «" + summaryTab + "»", Rs(9, color: Hint, h: "left", wrap: false));
             int head = Thin(11, true, fill: Head), headLeft = Thin(11, true, fill: Head, h: "left"), label = Thin(11, h: "left"), number = Thin(11, color: Ink, fill: Gray), percent = Thin(11, color: Ink, fill: Gray, fmt: "0.0");
             string live = M("latest") + ",1", done = M("status") + ",\"<>замечания\"," + M("status") + ",\"<>не проверен\"," + M("status") + ",\"<>не соответствует ВЭ РД\"";
             Func<RdSet, bool> resolved = s => s.Status != "замечания" && s.Status != "не проверен" && s.Status != "не соответствует ВЭ РД";
@@ -513,7 +515,7 @@ namespace ReviewMerge {
             block("Комплекты РД", new[] {
                 new object[] { "В ведомости элементов РД (ВЭ РД)", "COUNTIF(" + Sheet(Ved) + "$AG$" + rd.Ved.First + ":$AG$" + rd.Ved.HelperLast + ",\"?*\")", rd.Ved.Sets },
                 new object[] { "Представлено на проверку (действующие редакции из ВЭ РД)", "COUNTIFS(" + live + "," + M("ve") + ",\"да\")", sets.Count(s => s.Ve == "да") },
-                new object[] { "Проверено по состоянию на дату отчёта (как в «СВОД»)", "COUNTIFS(" + live + "," + M("date") + ",\">=36526\"," + M("date") + ",\"<=\"&$B$4," + M("who") + ",\"<>\")", sets.Count(s => s.Date.HasValue && s.Date.Value <= report && s.Who != "") },
+                new object[] { "Проверено по состоянию на дату отчёта (как в «" + summaryTab + "»)", "COUNTIFS(" + live + "," + M("date") + ",\">=36526\"," + M("date") + ",\"<=\"&$B$4," + M("who") + ",\"<>\")", sets.Count(s => s.Date.HasValue && s.Date.Value <= report && s.Who != "") },
                 new object[] { "Готово к ВПР", "COUNTIFS(" + live + "," + M("status") + ",\"готово к ВПР\")", sets.Count(s => s.Status == "готово к ВПР") },
                 new object[] { "С неустранёнными замечаниями", "COUNTIFS(" + live + "," + M("status") + ",\"замечания\")", sets.Count(s => s.Status == "замечания") },
                 new object[] { "Замечания устранены", "COUNTIFS(" + live + "," + M("cnt") + ",\">0\"," + done + ")", sets.Count(s => s.Cnt > 0 && resolved(s)) },
@@ -632,9 +634,13 @@ namespace ReviewMerge {
                 sh.Merge(8, 1, last, 1);
                 for (int r = 8; r <= last; r++) sh.Set(r, 1, r == 8 ? StageLabel() : null, SummaryStyle(1, "thin", r == last ? "thick" : "thin", false, false));
             }
-            int t = last + 2;
-            sh.Merge(t, 1, t, 19); sh.Set(t, 1, "Примечание:", Rs(12, h: "left", wrap: false));
-            RdPut(RdSummarySheet, RdXml(sh), Sheet(RdSummarySheet) + "$A$1:$S$" + t);
+            int t = last;
+            int note = Rs(12, h: "left", wrap: false);
+            foreach (var block in summaryNotes.DefaultIfEmpty(new[]{"Примечание:"})) {
+                t++;
+                foreach (string text in block) { t++; sh.Merge(t, 1, t, 19); sh.Set(t, 1, text, note); }
+            }
+            RdPut(summaryTab, RdXml(sh), Sheet(summaryTab) + "$A$1:$S$" + t);
         }
         // The Шт. and % columns of a «СВОД» row: an empty cell where the row shows nothing, the share of the date row's totals in %.
         void SummaryNumbers(RdSheet sh, int row, int top, Dictionary<int, double> counts, Dictionary<int, string> formulas, Func<string, string> cut, bool bold, bool gray, bool bottom, Func<int, bool> shown) {
@@ -671,7 +677,7 @@ namespace ReviewMerge {
                 }
             }
             sh.Merge(4, 1, 5, 1); sh.Merge(4, 2, 5, 2); for (int k = 0; k < names.Count; k++) sh.Merge(4, 3 + 2 * k, 4, 4 + 2 * k);
-            string who = M("who"), date = M("date"), cnt = M("cnt"), lat = M("latest") + ",1,", reportDate = Sheet(RdSummarySheet) + "$U$2";
+            string who = M("who"), date = M("date"), cnt = M("cnt"), lat = M("latest") + ",1,", reportDate = Sheet(summaryTab) + "$U$2";
             int last = 6 + rd.Days.Count;
             Action<int, double?> counts = (r, day) => {
                 double sumElements = 0, sumSets = 0; bool gray = day.HasValue && (r - 7) % 2 == 1, bottom = r == last;
@@ -729,7 +735,7 @@ namespace ReviewMerge {
             if (rd.Last <= rd.OldLast) return;
             string name = Regex.Escape(rd.MainName.Replace("'", "''"));
             var pattern = new Regex(@"((?:'" + name + "'|" + name + @")!\$[A-Z]{1,3}\$" + rd.Layout.First + @":\$[A-Z]{1,3}\$)" + rd.OldLast + @"(?!\d)");
-            var own = new[] { rd.MainName, RdElementsSheet, RdStatisticsSheet, RdSummarySheet, RdEngine.RdWork };
+            var own = new[] { rd.MainName, RdElementsSheet, RdStatisticsSheet, summaryTab, RdEngine.RdWork };
             foreach (var sheet in book.Root.Element(N + "sheets").Elements().ToList()) {
                 string sheetName = (string)sheet.Attribute("name"); if (own.Any(o => Is(o, sheetName))) continue;
                 string path = PathFor(sheetName); if (path == null || !entries.ContainsKey(path)) continue;
@@ -743,14 +749,14 @@ namespace ReviewMerge {
             calc.SetAttributeValue("calcMode", "auto"); calc.SetAttributeValue("fullCalcOnLoad", 1); calc.SetAttributeValue("forceFullCalc", null); calc.SetAttributeValue("calcId", 0);
             rels.Root.Elements().Where(e => ((string)e.Attribute("Type") ?? "").EndsWith("/calcChain")).Remove(); types.Root.Elements().Where(e => ((string)e.Attribute("PartName") ?? "").EndsWith("/calcChain.xml")).Remove(); entries.Remove("xl/calcChain.xml");
             var names = book.Root.Element(N + "definedNames"); if (names != null && !names.Elements().Any()) names.Remove();
-            int active = SheetIndex(RdSummarySheet);
+            int active = SheetIndex(summaryTab);
             var view = book.Root.Element(N + "bookViews"); if (view == null) { view = new XElement(N + "bookViews"); book.Root.Element(N + "sheets").AddBeforeSelf(view); }
             if (!view.Elements().Any()) view.Add(new XElement(N + "workbookView"));
             foreach (var workbookView in view.Elements()) { workbookView.SetAttributeValue("activeTab", active); workbookView.SetAttributeValue("firstSheet", null); }
             foreach (var sheet in book.Root.Element(N + "sheets").Elements()) {
                 string sheetName = (string)sheet.Attribute("name"), path = PathFor(sheetName); if (path == null || !entries.ContainsKey(path)) continue;
-                var doc = Xml(path); bool changed = false;
-                foreach (var sheetView in doc.Descendants(N + "sheetView")) { string selected = Is(sheetName, RdSummarySheet) ? "1" : null; if ((string)sheetView.Attribute("tabSelected") != selected) { sheetView.SetAttributeValue("tabSelected", selected); changed = true; } }
+                var doc = Xml(path); bool changed = RefreshSummaryLinks(doc);
+                foreach (var sheetView in doc.Descendants(N + "sheetView")) { string selected = Is(sheetName, summaryTab) ? "1" : null; if ((string)sheetView.Attribute("tabSelected") != selected) { sheetView.SetAttributeValue("tabSelected", selected); changed = true; } }
                 if (changed) Store(path, doc);
             }
             Store("xl/workbook.xml", book); Store("xl/_rels/workbook.xml.rels", rels); Store("[Content_Types].xml", types); CompactStyles(); Store("xl/styles.xml", styles);

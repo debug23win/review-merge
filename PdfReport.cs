@@ -55,18 +55,19 @@ namespace ReviewMerge {
             if(name.EndsWith(".pdf",StringComparison.OrdinalIgnoreCase))name=name.Substring(0,name.Length-4).TrimEnd();
             return Path.Combine(Path.GetDirectoryName(workbook),(name==""?"PDF":name)+".pdf");
         }
-        public static List<PdfFile> Write(string workbook,DateTime asOf,PdfSettings settings) {
+        public static List<PdfFile> Write(string workbook,DateTime asOf,PdfSettings settings,string preferredSummary=null) {
             settings=settings??new PdfSettings();
             var book=new PdfWorkbook(workbook);
+            string summary=book.SummarySheet(preferredSummary);
             // A book of the working documentation has «Итоги проверки» in place of «Итоги работы» (also for --pdf).
             string work=settings.WorkSheet??PdfSettings.PdWork;if(!book.Has(work)&&book.Has(RdEngine.RdWork))work=RdEngine.RdWork;
             string workDefault=work==PdfSettings.PdWork?PdfSettings.WorkDefault:"{книга} "+work+" {дата}",workName=settings.WorkName==PdfSettings.WorkDefault?workDefault:settings.WorkName;
-            var parts=settings.Combined?new[]{Tuple.Create(new[]{"СВОД",work},PathFor(workbook,asOf,settings.CombinedName,PdfSettings.CombinedDefault))}
-                :new[]{Tuple.Create(new[]{"СВОД"},PathFor(workbook,asOf,settings.SummaryName,PdfSettings.SummaryDefault)),Tuple.Create(new[]{work},PathFor(workbook,asOf,workName,workDefault))};
+            var parts=settings.Combined?new[]{Tuple.Create(new[]{summary,work},PathFor(workbook,asOf,settings.CombinedName,PdfSettings.CombinedDefault))}
+                :new[]{Tuple.Create(new[]{summary},PathFor(workbook,asOf,settings.SummaryName,PdfSettings.SummaryDefault)),Tuple.Create(new[]{work},PathFor(workbook,asOf,workName,workDefault))};
             if(parts.Length==2&&string.Equals(parts[0].Item2,parts[1].Item2,StringComparison.OrdinalIgnoreCase))
-                throw new IOException("у PDF «СВОД» и «"+work+"» одинаковое имя «"+System.IO.Path.GetFileName(parts[0].Item2)+"»: задайте разные имена.");
+                throw new IOException("у PDF «"+summary+"» и «"+work+"» одинаковое имя «"+System.IO.Path.GetFileName(parts[0].Item2)+"»: задайте разные имена.");
             var size=PdfPapers.Size(settings.Paper);string day=asOf.ToString("dd.MM.yyyy",CultureInfo.InvariantCulture);
-            if(settings.CheckReportDate){var built=book.ReportDate();if(built.HasValue&&built.Value!=asOf.Date)
+            if(settings.CheckReportDate){var built=book.ReportDate(summary);if(built.HasValue&&built.Value!=asOf.Date)
                 throw new InvalidDataException("книга рассчитана на дату свода "+built.Value.ToString("dd.MM.yyyy",CultureInfo.InvariantCulture)+", а для PDF указана "+day+": укажите дату "+built.Value.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)+" или соберите свод на нужную дату.");}
             // Every part is drawn and every name checked before the first file is written, so a failure leaves no partial PDF.
             var data=new List<byte[]>();
@@ -153,10 +154,20 @@ namespace ReviewMerge {
         }
         XDocument Load(string part){using(var m=new MemoryStream(parts[part]))return XDocument.Load(m);}
         public bool Has(string sheet){return sheets.Any(s=>string.Equals(s.Item1,sheet,StringComparison.OrdinalIgnoreCase));}
-        // The report date the book was built for: RD «СВОД»!U2 under «Дата отчёта», PD the cell after the marker in row 1 of «Справка по томам»; null when unknown.
-        public DateTime? ReportDate() {
+        public string SummarySheet(string preferred) {
+            string tracked=SummaryTab.Tracked(book);
+            return preferred==null&&Has(tracked)?tracked:SummaryTab.Resolve(preferred,Has);
+        }
+        // RD stores the date in U2 of the report, PD next to the marker in row 1 of «Справка по томам».
+        public DateTime? ReportDate(string summary) {
             Func<object,DateTime?> date=v=>v is double&&(double)v>=1&&(double)v<2958466?(DateTime?)DateTime.FromOADate((double)v).Date:null;
-            var rd=Row("СВОД",1);object head;if(rd.TryGetValue(21,out head)&&head as string=="Дата отчёта"&&Has(RdEngine.RdWork)){object v;return Row("СВОД",2).TryGetValue(21,out v)?date(v):null;}
+            var title=Row(summary,1);var details=Row(summary,2);object head,value;
+            if(title.TryGetValue(21,out head)&&head as string=="Дата отчёта"&&Has(RdEngine.RdWork))
+                return details.TryGetValue(21,out value)?date(value):null;
+            if(details.TryGetValue(1,out value)) {
+                var archived=XlsxWriter.SummaryCaptionDate(value as string);
+                if(archived.HasValue)return archived;
+            }
             var pd=Row("Справка по томам",1);
             foreach(var cell in pd){var text=cell.Value as string;object v;if(text!=null&&text.StartsWith("ReviewMerge.FirstDates.v",StringComparison.Ordinal))return pd.TryGetValue(cell.Key+1,out v)?date(v):null;}
             return null;
@@ -214,8 +225,9 @@ namespace ReviewMerge {
             // The print area of the sheet; the first range of «Итоги работы» is its first table.
             int c1=1,r1=1,c2=0,r2=0;var names=book.Root.Element(N+"definedNames");
             var print=names==null?null:names.Elements(N+"definedName").FirstOrDefault(e=>(string)e.Attribute("name")=="_xlnm.Print_Area"&&(int?)e.Attribute("localSheetId")==index);
-            var ranges=print==null?new string[0]:print.Value.Split(',');
-            var m=ranges.Length>area?Regex.Match(ranges[area],@"\$?([A-Z]+)\$?(\d+):\$?([A-Z]+)\$?(\d+)"):Match.Empty;
+            var ranges=Regex.Matches(print==null?"":print.Value,
+                @"(?:^|,)\s*(?:(?:'(?:[^']|'')+'|[^!,]+)!)?\$?([A-Z]+)\$?(\d+):\$?([A-Z]+)\$?(\d+)\s*(?=,|$)");
+            var m=ranges.Count>area?ranges[area]:Match.Empty;
             var cells=new Dictionary<long,Tuple<object,PdfStyle>>();var rowInfo=new Dictionary<int,Tuple<double?,bool>>();
             foreach(var row in root.Element(N+"sheetData").Elements(N+"row")) {
                 int rn=(int)row.Attribute("r");double ht;bool hidden=(string)row.Attribute("hidden")=="1"||(string)row.Attribute("hidden")=="true";

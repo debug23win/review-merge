@@ -61,6 +61,8 @@ namespace ReviewMerge {
     public sealed class MergeOptions {
         public bool CurrentDateForNewReviews, MatchSurnames, UpdateExistingReviews;
         public bool CountAllVolumes;
+        public bool CarryForwardRemarks;
+        public string SummarySheetName=SummaryTab.Archive;
         // Working documentation: the RD check sheet («Проверка комплектов») instead of the PD register.
         public bool Rd;
         // «Примечание» (comments) counts as a remark: by default yes for PD, no for RD.

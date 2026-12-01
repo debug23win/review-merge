@@ -8,6 +8,138 @@ using System.Xml.Linq;
 
 namespace ReviewMerge {
     public sealed partial class XlsxWriter {
+        const string RemarksSnapshotName = "_ReviewMergeRemarksSnapshot";
+        string previousSummaryName;
+
+        struct RemarkTotals {
+            public readonly int Total, Resolved;
+            public int Open { get { return Total - Resolved; } }
+            public bool Valid { get { return Resolved >= 0 && Resolved <= Total; } }
+            public RemarkTotals(int total,int resolved) { Total=total;Resolved=resolved; }
+            public RemarkTotals Plus(RemarkTotals other) { return new RemarkTotals(Total+other.Total,Resolved+other.Resolved); }
+            public RemarkTotals Minus(RemarkTotals other) { return new RemarkTotals(Total-other.Total,Resolved-other.Resolved); }
+        }
+
+        sealed class RemarksSnapshot {
+            public DateTime Date;
+            public RemarkTotals WithNotes,WithoutNotes,Reported;
+            public RemarkTotals Actual(bool notes) { return notes?WithNotes:WithoutNotes; }
+        }
+
+        RemarksSnapshot previousRemarks;
+
+        static bool HasPdRemark(MergedRow row,bool notes) {
+            return row.Values.Skip(12).Take(6).Any(Rules.IsRemarkMark)||Text(row.Values[18])!=""||notes&&Text(row.Values[19])!="";
+        }
+
+        static bool IsRemarkedVolume(VolumeRecord volume,double cutoff) {
+            return volume.IsVolume&&volume.Issue==1&&volume.Date.HasValue&&volume.Date.Value>0&&volume.Date.Value<=cutoff;
+        }
+
+        static RemarksSnapshot CountRemarkSnapshot(MergeResult result,IEnumerable<IEnumerable<int>> groups,DateTime date,bool hasResolved) {
+            double cutoff=date.ToOADate();
+            int withNotes=0,resolvedWithNotes=0,withoutNotes=0,resolvedWithoutNotes=0;
+            foreach(var group in groups) {
+                var rows=group.Select(i=>result.Rows[i]).ToList();
+                if(rows.Any(r=>Text(r.Values[8])=="" || !(XlsxReader.DateSerial(r.Values[9])<=cutoff)) ||
+                   rows.All(r=>Rules.IsUl(r.Values[2],r.Values[3]))) continue;
+                bool other=rows.Any(r=>HasPdRemark(r,false));
+                if(!other&&!rows.Any(r=>Text(r.Values[19])!="")) continue;
+                bool resolved=hasResolved&&rows.Any(r=>Rules.IsResolved(r.Resolved));
+                withNotes++;if(resolved)resolvedWithNotes++;
+                if(other){withoutNotes++;if(resolved)resolvedWithoutNotes++;}
+            }
+            return new RemarksSnapshot{Date=date,WithNotes=new RemarkTotals(withNotes,resolvedWithNotes),
+                WithoutNotes=new RemarkTotals(withoutNotes,resolvedWithoutNotes)};
+        }
+
+        RemarksSnapshot ReadRemarkSnapshot() {
+            var item=DefinedNames().Elements(N+"definedName").FirstOrDefault(e=>(string)e.Attribute("name")==RemarksSnapshotName &&
+                e.Attribute("localSheetId")==null);
+            if(item==null)return null;
+            string[] fields=item.Value.Trim('"').Split('|');
+            DateTime date;
+            if(fields.Length!=8||fields[0]!="1"||!DateTime.TryParseExact(fields[1],"yyyy-MM-dd",Inv,DateTimeStyles.None,out date))return null;
+            var values=new int[6];
+            for(int i=0;i<values.Length;i++)if(!int.TryParse(fields[i+2],NumberStyles.None,Inv,out values[i]))return null;
+            var snapshot=new RemarksSnapshot{Date=date,WithNotes=new RemarkTotals(values[0],values[1]),
+                WithoutNotes=new RemarkTotals(values[2],values[3]),Reported=new RemarkTotals(values[4],values[5])};
+            return snapshot.WithNotes.Valid&&snapshot.WithoutNotes.Valid&&snapshot.Reported.Valid?snapshot:null;
+        }
+
+        void SaveRemarkSnapshot(RemarksSnapshot snapshot) {
+            var names=DefinedNames();
+            names.Elements(N+"definedName").Where(e=>(string)e.Attribute("name")==RemarksSnapshotName&&e.Attribute("localSheetId")==null).Remove();
+            if(snapshot==null)return;
+            string value="1|"+snapshot.Date.ToString("yyyy-MM-dd",Inv)+"|"+string.Join("|",new[]{
+                snapshot.WithNotes.Total,snapshot.WithNotes.Resolved,snapshot.WithoutNotes.Total,snapshot.WithoutNotes.Resolved,
+                snapshot.Reported.Total,snapshot.Reported.Resolved}.Select(n=>n.ToString(Inv)));
+            names.Add(new XElement(N+"definedName",new XAttribute("name",RemarksSnapshotName),new XAttribute("hidden",1),"\""+value+"\""));
+        }
+
+        static int? RemarkNumber(object value) {
+            string text=Text(value);
+            int colon=text.LastIndexOf(':');
+            if(colon>=0)text=text.Substring(colon+1);
+            int number;
+            return int.TryParse(Regex.Replace(text,@"\s+",""),NumberStyles.None,Inv,out number)?(int?)number:null;
+        }
+
+        RemarkTotals? PriorReportedRemarks(XDocument prior,RemarksSnapshot saved) {
+            var total=At(prior,4,4);
+            var resolved=At(prior,4,8);
+            if(saved!=null) {
+                Func<XElement,int?> manual=cell=>cell!=null&&cell.Element(N+"f")==null?RemarkNumber(Value(cell)):null;
+                return new RemarkTotals(manual(total)??saved.Reported.Total,manual(resolved)??saved.Reported.Resolved);
+            }
+            if(!XlsxReader.Normal(Value(total)).StartsWith("ВСЕГО ЗАМЕЧАНИЙ",StringComparison.Ordinal)||
+               !XlsxReader.Normal(Value(resolved)).StartsWith("УСТРАНЕНО ЗАМЕЧАНИЙ",StringComparison.Ordinal))return null;
+            int? all=RemarkNumber(Value(total))??RemarkNumber(Value(At(prior,4,7)));
+            int? done=RemarkNumber(Value(resolved))??RemarkNumber(Value(At(prior,4,11)));
+            return all.HasValue&&done.HasValue?(RemarkTotals?)new RemarkTotals(all.Value,done.Value):null;
+        }
+
+        internal static DateTime? SummaryCaptionDate(string caption) {
+            var m=Regex.Match(caption??"",@"^По состоянию на .*?(\d{2}\.\d{2}\.\d{4})\s*$",RegexOptions.IgnoreCase);
+            DateTime date;
+            return m.Success&&DateTime.TryParseExact(m.Groups[1].Value,"dd.MM.yyyy",Inv,DateTimeStyles.None,out date)?(DateTime?)date:null;
+        }
+
+        DateTime? PreviousReportDate(XDocument previous) {
+            var caption=SummaryCaptionDate(Text(Value(At(previous,2,1))));
+            if(caption.HasValue)return caption;
+            string referencePath=PathFor("Справка по томам");
+            if(referencePath==null)return null;
+            var reference=Xml(referencePath);
+            int helper=HelperStart(reference);
+            double? serial=helper>0?XlsxReader.DateSerial(Value(At(reference,1,helper+1))):null;
+            return serial.HasValue?(DateTime?)DateTime.FromOADate(serial.Value):null;
+        }
+
+        void PrepareRemarksCarry(string firstFile,string mainName,string tracked,DateTime asOf,Action<int,string> progress,
+            System.Threading.CancellationToken token) {
+            if(!options.CarryForwardRemarks||options.KeepLegacyReport)return;
+            var saved=Is(previousSummaryName,tracked)&&tracked!=null?ReadRemarkSnapshot():null;
+            string path=PathFor(summaryTab);
+            var prior=path==null?null:Xml(path);
+            var reported=PriorReportedRemarks(prior,saved);
+            var date=saved==null?(prior==null?null:PreviousReportDate(prior)):(DateTime?)saved.Date;
+            if(!reported.HasValue||!reported.Value.Valid||!date.HasValue||date.Value>asOf) {
+                progress(45,"Предыдущие итоги замечаний на подходящую дату не найдены. Итоги рассчитаны по реестру.");
+                return;
+            }
+            if(saved==null) {
+                // Earlier reports store the displayed values. Rebuild the matching register baseline once.
+                var original=MergeEngine.Collect(new[]{firstFile},mainName,date.Value,(n,s)=>{},token,
+                    new MergeOptions{RecalculateHistory=true,KeepLegacyColumns=options.KeepLegacyColumns},true);
+                var groups=Enumerable.Range(0,original.Rows.Count).GroupBy(i=>original.VolumeKeys[i],StringComparer.Ordinal);
+                saved=CountRemarkSnapshot(original,groups,date.Value,true);
+            }
+            saved.Reported=reported.Value;
+            previousRemarks=saved;
+            progress(45,"Перенос итогов замечаний из свода на "+date.Value.ToString("dd.MM.yyyy",Inv)+".");
+        }
+
         List<string> sharedStrings;
         object Value(XElement cell) {
             if(cell==null)return null;
@@ -122,7 +254,7 @@ namespace ReviewMerge {
             merges.SetAttributeValue("count",merges.Elements().Count());
         }
         void WriteCurrentSummary(string name,MergeResult result,DateTime asOf,List<int> rowNumbers,List<List<string>> keys,List<double?> dates,List<int> issues,List<int> checked_,string reportFileName,string firstFile,System.Threading.CancellationToken token) {
-            string oldPath=PathFor("Свод");XDocument previous=oldPath==null?null:Xml(oldPath);
+            string oldPath=PathFor(summaryTab);XDocument previous=oldPath==null?null:Xml(oldPath);
             int? stage=ReportStage(previous,reportFileName,firstFile);
             bool reference=previous!=null&&XlsxReader.Normal(Value(At(previous,7,1))).Contains("ПОЛУЧЕНО КОРОБ")&&XlsxReader.Normal(Value(At(previous,8,1))).Contains("ТОМОВ ПО АКТУ");
             bool formatted=previous!=null&&previous.Root.Element(N+"sheetData").Elements(N+"row").Where(r=>(int)r.Attribute("r")<=10).Any(r=>
@@ -167,9 +299,14 @@ namespace ReviewMerge {
             string yr=LocalRange(h+4,7,last),nameTable=NamesRange(h),rawNames=LocalRange(h+9,7,last),boxLists=LocalRange(h,7,last);
             string knownNames=LocalRange(h+45,7,Math.Max(7,referenceLayout.NameTable.Count+6)),knownBoxes=LocalRange(h+44,referenceLayout.ManifestStart,Math.Max(referenceLayout.ManifestStart,referenceLayout.BoxEnd));
             var volumeKeys=result.VolumeKeys;
+            var estimateFiles=result.Rows.Select(r=>Text(r.Values[1]).IndexOf(EstimateSection,StringComparison.OrdinalIgnoreCase)>=0).ToArray();
+            g.Set(6,h+EstimateFile,"Файл сметного раздела",bodyStyle);
+            g.Set(6,h+EstimateVolume,EstimateVolumeHeader,bodyStyle);
             for(int i=0;i<result.Rows.Count;i++) {
                 int rn=i+7,mr=rowNumbers[i];var row=result.Rows[i];string x=MergeEngine.ExcelColumn(h+3)+rn,rawRef=MergeEngine.ExcelColumn(h+9)+rn;
                 string kind=MainCell(name,"K",mr),box=MainCell(name,"L",mr),who=MainCell(name,"I",mr),file=MainCell(name,"C",mr),date=MainCell(name,"J",mr);
+                g.Set(rn,h+EstimateFile,estimateFiles[i]?1:0,intStyle,
+                    "IF(ISNUMBER(SEARCH("+Literal(EstimateSection)+","+MainCell(name,"B",mr)+")),1,0)");
                 string normal=MergeEngine.ExcelColumn(h+30)+rn,item=MergeEngine.ExcelColumn(h+48)+rn,kindRef=MergeEngine.ExcelColumn(h+8)+rn;
                 g.Set(rn,h+30,BoxNormal(row.Values[11]),bodyStyle,BoxNormalFormula(box));g.Set(rn,h+48,";"+Rules.Kind(row.Values[10])+"|",bodyStyle,"IF(TRIM("+kindRef+")=\"\",\";Не указан|\",\";\"&UPPER(TRIM("+kindRef+"))&\"|\")");
                 g.Set(rn,h+SavedBoxText,Rules.CleanName(row.Values[11]),bodyStyle);
@@ -204,6 +341,8 @@ namespace ReviewMerge {
             for(int j=0;j<volumes.Count;j++) {
                 // A group made only of ИУЛ is not a volume: its files and remarks are counted, the volume is not.
                 int rn=j+7;var indices=volumes[j];var record=referenceLayout.Volumes[j];double? d=record.Date;int issue=record.Issue;bool isVolume=record.IsVolume;
+                record.Estimate=indices.Any(i=>estimateFiles[i]);
+                g.Set(rn,h+EstimateVolume,record.Estimate?1:0,intStyle,GroupMax(h,rn,h+EstimateFile,indices));
                 volumeDates.Add(d);volumeIssues.Add(issue);counted.Add(isVolume);var counts=new int[8];typeCounts.Add(counts);
                 g.Set(rn,vh,volumeKeys[indices[0]],bodyStyle);g.Set(rn,vh+1,d.HasValue?(object)d.Value:"",dateStyle,"IF("+GroupCount(h,rn,h+4,indices)+"="+indices.Count+","+GroupMax(h,rn,h+4,indices)+",\"\")");g.Set(rn,vh+2,issue,intStyle,GroupMax(h,rn,h+5,indices));g.Set(rn,h+2,isVolume?1:0,intStyle);
                 // Remarks of the volume are resolved when any of its parts (the volume, a fragment or its ИУЛ) is marked in «Замечания устранены».
@@ -223,7 +362,7 @@ namespace ReviewMerge {
             string xr=LocalRange(h+3,7,last),zr=LocalRange(h+5,7,last),cr=LocalRange(h+11,7,last),vdr=LocalRange(vh+1,7,vlast),vir=LocalRange(vh+2,7,vlast),isv=","+LocalRange(h+2,7,vlast)+",1";
             if(!options.KeepLegacyReport) {
                 WriteReference(g,h,1);
-                WriteRecreatedReports(result,calendar,asOf,dates,issues,typeCounts,previous,stage??1);
+                WriteRecreatedReports(result,calendar,asOf,dates,issues,typeCounts,stage??1);
                 return;
             }
             if(formatted) {
@@ -284,11 +423,12 @@ namespace ReviewMerge {
             columns.RemoveNodes();columns.Add(visible);for(int c=2;c<=end;c++)if(!visible.Any(e=>(int)e.Attribute("min")<=c&&(int)e.Attribute("max")>=c))columns.Add(Col(c,c,11));
             var sortedCols=columns.Elements().OrderBy(e=>(int)e.Attribute("min")).ToList();sortedCols.Remove();columns.Add(sortedCols);
             var oldMerges=doc.Root.Element(N+"mergeCells");if(oldMerges!=null)oldMerges.Elements().Where(e=>Regex.IsMatch((string)e.Attribute("ref")??"",@"^A(?:20|30|32|34|42):")).Remove();
-            MergeTitle(doc,1,end);MergeTitle(doc,20,end);MergeTitle(doc,34,end);MergeTitle(doc,32,end);PutSheet("Свод",doc);
-            int sheetIndex=book.Root.Element(N+"sheets").Elements().Select((e,i)=>new{e,i}).First(x=>(string)x.e.Attribute("name")=="Свод").i;
+            if(Is(summaryTab,SummaryTab.Standard))summaryTab="Свод";
+            MergeTitle(doc,1,end);MergeTitle(doc,20,end);MergeTitle(doc,34,end);MergeTitle(doc,32,end);PutSheet(summaryTab,doc);
+            int sheetIndex=SheetIndex(summaryTab);
             var names=book.Root.Element(N+"definedNames");if(names==null){names=new XElement(N+"definedNames");var calc=book.Root.Element(N+"calcPr");if(calc!=null)calc.AddBeforeSelf(names);else book.Root.Add(names);}
             names.Elements().Where(e=>(string)e.Attribute("name")=="_xlnm.Print_Area"&&(int?)e.Attribute("localSheetId")==sheetIndex).Remove();
-            names.Add(new XElement(N+"definedName",new XAttribute("name","_xlnm.Print_Area"),new XAttribute("localSheetId",sheetIndex),"'Свод'!$A$1:$"+MergeEngine.ExcelColumn(g.Rows.Values.SelectMany(r=>r.Keys).DefaultIfEmpty(end).Max())+"$"+g.Rows.Keys.Max()));
+            names.Add(new XElement(N+"definedName",new XAttribute("name","_xlnm.Print_Area"),new XAttribute("localSheetId",sheetIndex),Sheet(summaryTab)+"$A$1:$"+MergeEngine.ExcelColumn(g.Rows.Values.SelectMany(r=>r.Keys).DefaultIfEmpty(end).Max())+"$"+g.Rows.Keys.Max()));
         }
         // The user's transposed report is a template: update its links, retaining its
         // cells, styles, dates, outlines, page breaks, print areas and alternative views.
@@ -309,7 +449,7 @@ namespace ReviewMerge {
                     if(!m.Groups["c1"].Success)return m.Value;
                     string c1=m.Groups["c1"].Value,c2=m.Groups["c2"].Value,r1=m.Groups["r1"].Value,r2=m.Groups["r2"].Value;
                     int a=Column(c1.TrimStart('$')),b=c2==""?a:Column(c2.TrimStart('$')),top=int.Parse(r1.TrimStart('$'),Inv),bottom=r2==""?top:int.Parse(r2.TrimStart('$'),Inv);
-                    if(a>=oldH&&a<oldH+HelperWidth) {
+                    if(a>=oldH&&a<oldH+layout.OldHelperWidth) {
                         if(top==7&&bottom==oldFileLast)bottom=fileLast;
                         else if(top==7&&bottom==oldVolumeLast)bottom=volumeLast;
                         a+=h-oldH;b+=h-oldH;

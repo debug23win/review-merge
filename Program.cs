@@ -18,27 +18,30 @@ namespace ReviewMerge {
                 if(args.Length>0&&args[0]=="--apply-update")return DesktopUpdates.Updates.Apply(args);
                 // --pdf книга.xlsx yyyy-MM-dd [A4|A4-landscape|A3|A3-landscape] [PDF switches]: the PDF of an existing workbook, without a build.
                 if(args.Length>=3&&args[0]=="--pdf"){
-                    var pdf=PdfSwitches(ref args);if(args.Length>4)throw new ArgumentException("--pdf книга.xlsx yyyy-MM-dd [A4|A4-landscape|A3|A3-landscape] [--pdf-combined] [--pdf-name=…] [--pdf-name-summary=…] [--pdf-name-work=…]");
+                    string summarySheet=SummarySwitch(ref args);
+                    var pdf=PdfSwitches(ref args);if(args.Length>4)throw new ArgumentException("--pdf книга.xlsx yyyy-MM-dd [A4|A4-landscape|A3|A3-landscape] [--summary-sheet=имя] [--pdf-combined] [--pdf-name=…] [--pdf-name-summary=…] [--pdf-name-work=…]");
                     if(args.Length==4)pdf.Paper=PdfPapers.Parse(args[3]);
                     string book=InputFile(args[1],"книги");pdf.CheckReportDate=true;
                     // The messages of the PDF (missing sheet, other date, long name) are Russian: written without the stack trace.
-                    List<PdfFile> files;try{files=PdfReport.Write(book,InputDate(args[2]),pdf);}catch(InvalidDataException ex){throw new InputError("PDF не создан: "+ex.Message);}catch(IOException ex){throw new InputError("PDF не создан: "+ex.Message);}
+                    List<PdfFile> files;try{files=PdfReport.Write(book,InputDate(args[2]),pdf,summarySheet);}catch(InvalidDataException ex){throw new InputError("PDF не создан: "+ex.Message);}catch(IOException ex){throw new InputError("PDF не создан: "+ex.Message);}
                     foreach(var file in files)Console.WriteLine(file.Path);
                     return 0;
                 }
                 if (args.Length > 0 && args[0] == "--batch") {
                     // Options of the batch mode answer every question with "yes": --match-surnames merges people with one surname, --fill-incomplete fills the remaining rows of partly checked boxes.
-                    string[] switches={"--current-date-for-new","--match-surnames","--fill-incomplete","--convert-marks","--keep-legacy-columns","--keep-legacy-report","--remarks-with-borders","--remarks-without-borders","--recalculate-history","--rd","--notes-as-remarks","--notes-not-remarks","--update-existing-reviews","--count-all-volumes"};
+                    string[] switches={"--current-date-for-new","--match-surnames","--fill-incomplete","--convert-marks","--keep-legacy-columns","--keep-legacy-report","--remarks-with-borders","--remarks-without-borders","--recalculate-history","--rd","--notes-as-remarks","--notes-not-remarks","--update-existing-reviews","--count-all-volumes","--carry-forward-remarks"};
                     var options=new MergeOptions{CurrentDateForNewReviews=args.Contains(switches[0]),MatchSurnames=args.Contains(switches[1]),KeepLegacyColumns=args.Contains(switches[4]),KeepLegacyReport=args.Contains(switches[5]),RemarksWithBorders=args.Contains(switches[6]),RecalculateHistory=args.Contains(switches[8]),Rd=args.Contains(switches[9]),UpdateExistingReviews=args.Contains(switches[12]),CountAllVolumes=args.Contains(switches[13])};
                     // «Примечание» as a remark: PD yes and RD no unless a switch says otherwise; --rd-base=файл.xlsx updates «Ведомость» from «База» (empty: no base).
                     if(args.Contains(switches[10]))options.NotesAsRemarks=true;if(args.Contains(switches[11]))options.NotesAsRemarks=false;
                     string baseSwitch=args.FirstOrDefault(a=>a.StartsWith("--rd-base=",StringComparison.Ordinal));if(baseSwitch!=null){string value=MainForm.CleanPath(baseSwitch.Substring(10));options.RdBase=value==""||!options.Rd?null:InputFile(value,"базы элементов");args=args.Where(a=>a!=baseSwitch).ToArray();}
                     if(args.Contains(switches[2]))options.FillIncomplete=list=>list;
                     if(args.Contains(switches[3]))options.ConvertMark=(mark,count)=>true;
+                    options.SummarySheetName=SummarySwitch(ref args);
+                    options.CarryForwardRemarks=args.Contains(switches[14]);
                     options.Pdf=PdfSwitches(ref args);
                     args=args.Where(a=>!switches.Contains(a)).ToArray();
                     // Working documentation (--rd) may be built from the consolidated book alone: the reports are calculated again.
-                    if (args.Length < (options.Rd ? 4 : 5)) throw new ArgumentException("--batch результат.xlsx yyyy-MM-dd основной-лист файл1.xlsx [файл2.xlsx ...] [--rd] [--rd-base=база.xlsx] [--notes-as-remarks|--notes-not-remarks] [--current-date-for-new] [--match-surnames] [--fill-incomplete] [--convert-marks] [--remarks-with-borders] [--recalculate-history] [--update-existing-reviews] [--count-all-volumes] [--pdf-paper=A4|A4-landscape|A3|A3-landscape] [--pdf-combined] [--pdf-name=…] [--pdf-name-summary=…] [--pdf-name-work=…]");
+                    if (args.Length < (options.Rd ? 4 : 5)) throw new ArgumentException("--batch результат.xlsx yyyy-MM-dd основной-лист файл1.xlsx [файл2.xlsx ...] [--rd] [--rd-base=база.xlsx] [--summary-sheet=имя] [--notes-as-remarks|--notes-not-remarks] [--current-date-for-new] [--match-surnames] [--fill-incomplete] [--convert-marks] [--remarks-with-borders] [--recalculate-history] [--update-existing-reviews] [--count-all-volumes] [--carry-forward-remarks] [--pdf-paper=A4|A4-landscape|A3|A3-landscape] [--pdf-combined] [--pdf-name=…] [--pdf-name-summary=…] [--pdf-name-work=…]");
                     DateTime date = InputDate(args[2]);
                     var sources = args.Skip(4).Select(a => InputFile(a, "проверяющего")).ToList();
                     var logs = new List<string>();
@@ -66,6 +69,14 @@ namespace ReviewMerge {
         }
     }
     static partial class Program {
+        static string SummarySwitch(ref string[] args) {
+            const string prefix="--summary-sheet=";
+            string setting=args.FirstOrDefault(a=>a.StartsWith(prefix,StringComparison.Ordinal));
+            if(setting==null)return null;
+            args=args.Where(a=>!a.StartsWith(prefix,StringComparison.Ordinal)).ToArray();
+            return setting.Substring(prefix.Length);
+        }
+
         // PDF switches of the batch and --pdf modes, taken out of the arguments: --pdf-paper=A3-landscape, --pdf-combined (one file
         // instead of two), --pdf-name=… (the one file), --pdf-name-summary=… and --pdf-name-work=… (the two files); names may use {книга} and {дата}.
         static PdfSettings PdfSwitches(ref string[] args) {
@@ -96,12 +107,12 @@ namespace ReviewMerge {
     public sealed class MainForm : Form {
         readonly List<string> paths = new List<string>();
         readonly ListView files = new ListView();
-        readonly TextBox output = new TextBox(), sheetName = new TextBox();
+        readonly TextBox output = new TextBox(), sheetName = new TextBox(), summarySheetName = new TextBox();
         readonly DateTimePicker asOf = new DateTimePicker();
         readonly ComboBox paper = new ComboBox(), pdfMode = new ComboBox();
         readonly TextBox summaryName = new TextBox(), workName = new TextBox(), combinedName = new TextBox();
         readonly Label firstName = new Label(), secondName = new Label();
-        readonly CheckBox currentDate = new CheckBox(), matchSurnames = new CheckBox(), framedRemarks = new CheckBox(), notesRemarks = new CheckBox(), updateExisting = new CheckBox(), countAllVolumes = new CheckBox();
+        readonly CheckBox currentDate = new CheckBox(), matchSurnames = new CheckBox(), framedRemarks = new CheckBox(), notesRemarks = new CheckBox(), updateExisting = new CheckBox(), countAllVolumes = new CheckBox(), carryForwardRemarks = new CheckBox();
         // RD: the stage list file with «База»; when given, «Ведомость» is updated from it at every build.
         readonly TextBox basePath = new TextBox();
         readonly FlowLayoutPanel baseLine = new FlowLayoutPanel();
@@ -132,7 +143,7 @@ namespace ReviewMerge {
             var page=new TabPage("Сборка свода") {Padding=new Padding(14),BackColor=Color.White,AutoScroll=true};tabs.TabPages.Add(page);
             var content=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=10};
             content.RowStyles.Add(new RowStyle(SizeType.Absolute,38));content.RowStyles.Add(new RowStyle(SizeType.Percent,48));
-            content.RowStyles.Add(new RowStyle(SizeType.Absolute,40));content.RowStyles.Add(new RowStyle(SizeType.Absolute,87));content.RowStyles.Add(new RowStyle(SizeType.Absolute,66));
+            content.RowStyles.Add(new RowStyle(SizeType.Absolute,40));content.RowStyles.Add(new RowStyle(SizeType.Absolute,116));content.RowStyles.Add(new RowStyle(SizeType.Absolute,66));
             content.RowStyles.Add(new RowStyle(SizeType.Absolute,44));content.RowStyles.Add(new RowStyle(SizeType.Absolute,40));content.RowStyles.Add(new RowStyle(SizeType.Absolute,28));
             content.RowStyles.Add(new RowStyle(SizeType.Percent,52));content.RowStyles.Add(new RowStyle(SizeType.Absolute,31));page.Controls.Add(content);
             var buttons=new FlowLayoutPanel {Dock=DockStyle.Fill,WrapContents=false,Margin=new Padding(3,0,3,0)};
@@ -156,7 +167,7 @@ namespace ReviewMerge {
             parameters.Controls.Add(new Label {Text="Формат PDF:",AutoSize=true,Anchor=AnchorStyles.Left,Margin=new Padding(10,3,0,3)},4,0);
             paper.DropDownStyle=ComboBoxStyle.DropDownList;paper.Dock=DockStyle.Fill;paper.Items.AddRange(PdfPapers.Names);paper.SelectedIndex=(int)SavedPaper();
             paper.SelectedIndexChanged+=(s,e)=>{try{UserSettings.SetText("PdfPaper",PdfPapers.Key((PdfPaper)paper.SelectedIndex));}catch(Exception ex){Append("Не удалось сохранить настройку: "+ex.Message);}};parameters.Controls.Add(paper,5,0);content.Controls.Add(parameters,0,2);
-            var settings=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Margin=new Padding(0)};settings.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            var settings=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,Margin=new Padding(0)};settings.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             currentDate.Text="Ставить текущую дату новым проверенным томам";currentDate.AutoSize=true;currentDate.Anchor=AnchorStyles.Left;currentDate.Checked=UserSettings.GetFlag("CurrentDateForNewReviews",false);currentDate.CheckedChanged+=(s,e)=>{SaveFlag("CurrentDateForNewReviews",currentDate.Checked);UpdateRule();};
             // The volumes with remarks above «СВОД» are plain text unless framed here; on the same line as the first option.
             framedRemarks.Text="Замечания над «СВОД» в рамках";framedRemarks.AutoSize=true;framedRemarks.Margin=new Padding(24,3,0,0);framedRemarks.Checked=UserSettings.GetFlag("RemarksWithBorders",false);framedRemarks.CheckedChanged+=(s,e)=>SaveFlag("RemarksWithBorders",framedRemarks.Checked);
@@ -179,6 +190,20 @@ namespace ReviewMerge {
             countAllVolumes.CheckedChanged+=(s,e)=>SaveFlag("CountAllVolumes",countAllVolumes.Checked);
             var thirdLine=new FlowLayoutPanel{AutoSize=true,WrapContents=false,Margin=new Padding(0),Anchor=AnchorStyles.Left};
             thirdLine.Controls.Add(updateExisting);thirdLine.Controls.Add(countAllVolumes);settings.Controls.Add(thirdLine,0,2);
+            var summaryLine=new FlowLayoutPanel{AutoSize=true,WrapContents=false,Margin=new Padding(0),Anchor=AnchorStyles.Left};
+            summaryLine.Controls.Add(new Label{Text="Сводная вкладка:",AutoSize=true,Margin=new Padding(3,6,6,0)});
+            summarySheetName.Width=250;
+            summarySheetName.Text=UserSettings.GetText("SummarySheetName")??SummaryTab.Archive;
+            summarySheetName.TextChanged+=(s,e)=>{
+                try{UserSettings.SetText("SummarySheetName",summarySheetName.Text.Trim());}
+                catch(Exception ex){Append("Не удалось сохранить настройку: "+ex.Message);}
+            };
+            summaryLine.Controls.Add(summarySheetName);
+            carryForwardRemarks.Text="Переносить итоги замечаний";
+            carryForwardRemarks.AutoSize=true;carryForwardRemarks.Margin=new Padding(24,3,0,0);
+            carryForwardRemarks.Checked=UserSettings.GetFlag("CarryForwardRemarks",false);
+            carryForwardRemarks.CheckedChanged+=(s,e)=>SaveFlag("CarryForwardRemarks",carryForwardRemarks.Checked);
+            summaryLine.Controls.Add(carryForwardRemarks);settings.Controls.Add(summaryLine,0,3);
             content.Controls.Add(settings,0,3);
             rule.Dock=DockStyle.Fill;rule.ForeColor=Color.FromArgb(73,91,108);UpdateRule();content.Controls.Add(rule,0,4);
             var save=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=3};save.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,120));save.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));save.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,115));
@@ -192,6 +217,8 @@ namespace ReviewMerge {
             foreach(var label in new[]{firstName,secondName}){label.AutoSize=true;label.Anchor=AnchorStyles.Left;label.Margin=new Padding(10,3,0,3);}
             var names=new Panel {Height=26,Anchor=AnchorStyles.Left|AnchorStyles.Right,Margin=new Padding(3,3,3,0)};
             var hint=new ToolTip();
+            hint.SetToolTip(summarySheetName,"Имя листа, куда программа запишет свод. Если указан «СВОД для архива» и такого листа нет, используется «СВОД».");
+            hint.SetToolTip(carryForwardRemarks,"Берёт прежние итоги замечаний с выбранной вкладки и прибавляет изменение по реестру с даты прошлого свода.");
             hint.SetToolTip(updateExisting,"Берёт заполненные поля проверки из выбранных файлов. В ПД это проверяющий, дата, вид, короб и номер тома. В РД — проверяющий, дата и факт СМР. Пустые поля источника ничего не стирают.");
             hint.SetToolTip(countAllVolumes,"В «СВОД» общий объём включает все тома реестра. В проверенные входят и тома без номера короба. Если внесено число томов по проекту акта, оно задаёт общий объём.");
             hint.SetToolTip(notesRemarks,"Комментарии в столбце «Примечание».\nВключено — текст в «Примечании» считается замечанием (вид замечаний, «с замечаниями», не готово к ВПР).\nВыключено — это комментарий: на статистику и статус не влияет. Настройка своя для ПД и РД.");
@@ -233,8 +260,8 @@ namespace ReviewMerge {
         bool switching;
         // After the scaling to the screen DPI: list columns grow with the fonts, and the window fits the working area
         // (at 150 % on a 1920×1080 screen the scaled minimum size would be taller than the screen).
-        // The fixed rows of the page (374), four files and five lines of the log (230) and the padding (28): below that the page scrolls.
-        const int PageMinimum=632;
+        // The fixed rows of the page (403), four files and five lines of the log (230) and the padding (28): below that the page scrolls.
+        const int PageMinimum=661;
         protected override void OnLoad(EventArgs e) {
             base.OnLoad(e);
             float scale=CurrentAutoScaleDimensions.Width/96f;
@@ -256,7 +283,7 @@ namespace ReviewMerge {
                 foreach(var item in names)item.Item1.Text=UserSettings.GetText((rd?"Rd":"")+item.Item2)??item.Item3;
             } finally {switching=false;}
             switching=true;try{notesRemarks.Checked=UserSettings.GetFlag(rd?"RdNotesAsRemarks":"NotesAsRemarks",!rd);basePath.Text=UserSettings.GetText("RdBase")??"";}finally{switching=false;}
-            framedRemarks.Visible=!rd;matchSurnames.Visible=!rd;matchSurnames.Enabled=!rd;baseLine.Visible=rd;countAllVolumes.Visible=!rd;
+            framedRemarks.Visible=!rd;matchSurnames.Visible=!rd;matchSurnames.Enabled=!rd;baseLine.Visible=rd;countAllVolumes.Visible=!rd;carryForwardRemarks.Visible=!rd;
             subtitle.Text=rd?"Рабочая документация: объединение проверок комплектов. Отчёты рассчитываются формулами из листа «"+RdSheet+"».":"Объединение отметок и замечаний. Статистика рассчитывается формулами из основного листа.";
             currentDate.Text=rd?"Ставить текущую дату новым проверенным комплектам":"Ставить текущую дату новым проверенным томам";
             // The hint changes with the mode until the first message of a build is written.
@@ -292,7 +319,7 @@ namespace ReviewMerge {
         void Ui(Action action) {if(!IsDisposed && IsHandleCreated)BeginInvoke(action);}
         void Busy(bool value) {
             running=value;build.Enabled=!value;recalculate.Enabled=!value;cancel.Enabled=value;open.Enabled=!value && lastOutput!=null;
-            countAllVolumes.Enabled=!value;
+            countAllVolumes.Enabled=!value;summarySheetName.Enabled=!value;carryForwardRemarks.Enabled=!value;
             foreach(var b in editingButtons)b.Enabled=!value;sheetName.Enabled=!value;output.Enabled=!value;asOf.Enabled=!value;paper.Enabled=!value;files.Enabled=!value;currentDate.Enabled=!value;updateExisting.Enabled=!value;matchSurnames.Enabled=!value;framedRemarks.Enabled=!value;notesRemarks.Enabled=!value;basePath.Enabled=!value;pdfMode.Enabled=!value;summaryName.Enabled=!value;workName.Enabled=!value;combinedName.Enabled=!value;forgetNames.Enabled=!value;pdMode.Enabled=!value;rdMode.Enabled=!value;if(!value)matchSurnames.Enabled=!rdMode.Checked;
         }
         void StartBuild(bool history) {
@@ -303,9 +330,11 @@ namespace ReviewMerge {
             if(!File.Exists(destination)){MessageBox.Show(this,"Выберите существующий сводный документ, в который нужно добавить данные.",Text);return;}
             bool rd=rdMode.Checked;string rdBase=null;
             if(rd&&CleanPath(basePath.Text)!=""){try{rdBase=Path.GetFullPath(CleanPath(basePath.Text));}catch(Exception ex){MessageBox.Show(this,ex.Message,Text);return;}if(!File.Exists(rdBase)){MessageBox.Show(this,"Не найден файл базы элементов:\n"+rdBase+"\n\nУкажите файл этапа с листом «База» или очистите поле.",Text);return;}}
-            if(history&&MessageBox.Show(this,rd?"Пересчитать «СВОД», «Итоги проверки», «Статистику» и «Элементы» по данным сводной книги РД?\n\nФайлы проверяющих из списка не загружаются. Перед записью создаётся резервная копия.":"Пересчитать «СВОД», статистику и «Итоги работы» по данным сводного документа?\n\nФайлы проверяющих из списка не загружаются. Перед записью создаётся резервная копия.",Text,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+            if(history&&MessageBox.Show(this,rd?"Пересчитать сводную вкладку, «Итоги проверки», «Статистику» и «Элементы» по данным сводной книги РД?\n\nФайлы проверяющих из списка не загружаются. Перед записью создаётся резервная копия.":"Пересчитать сводную вкладку, статистику и «Итоги работы» по данным сводного документа?\n\nФайлы проверяющих из списка не загружаются. Перед записью создаётся резервная копия.",Text,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
             var selected=history?new List<string>():paths.ToList();string main=sheetName.Text.Trim();DateTime date=asOf.Value.Date;
             var options=new MergeOptions{CurrentDateForNewReviews=currentDate.Checked,UpdateExistingReviews=updateExisting.Checked,MatchSurnames=matchSurnames.Checked,CountAllVolumes=!rd&&countAllVolumes.Checked,SamePerson=AskSamePerson,SavedSamePerson=(raw,known)=>UserSettings.GetAnswer("SamePerson",UserSettings.PairKey(raw,known)),FillIncomplete=AskFillIncomplete,ChooseBoxReviewer=AskBoxReviewer,ConvertMark=(mark,count)=>AskConvertMark(mark,count,rd),Pdf=new PdfSettings{Paper=(PdfPaper)paper.SelectedIndex,Combined=pdfMode.SelectedIndex==1,SummaryName=summaryName.Text,WorkName=workName.Text,CombinedName=combinedName.Text,WorkSheet=rd?RdEngine.RdWork:PdfSettings.PdWork},RemarksWithBorders=framedRemarks.Checked,RecalculateHistory=history,Rd=rd,NotesAsRemarks=notesRemarks.Checked,RdBase=rdBase};
+            options.SummarySheetName=summarySheetName.Text;
+            options.CarryForwardRemarks=!rd&&carryForwardRemarks.Checked;
             cancellation=new CancellationTokenSource();Busy(true);progress.Value=0;conflicts.DataSource=null;Append(history?(rd?"Пересчёт отчётов по сводной книге РД.":"Пересчёт статистики всех дней по сводному документу."):"Начата сборка "+selected.Count+" файлов"+(rd?" (РД).":"."));
             var worker=new Thread(()=> {
                 try {

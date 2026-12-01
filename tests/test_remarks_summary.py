@@ -32,9 +32,9 @@ def rows(path):
     return {m.cell(r, 3).value: r for r in range(7, m.max_row + 1) if m.cell(r, 3).value}
 
 
-def remarks(path, framed=False):
+def remarks(path, framed=False, sheet='СВОД'):
     """The three values right above the «СВОД» table, two lines each: cached texts, formulas, merges, colors and frames."""
-    cached, formulas = load_workbook(path, data_only=True)['СВОД'], load_workbook(path)['СВОД']
+    cached, formulas = load_workbook(path, data_only=True)[sheet], load_workbook(path)[sheet]
     row = next(r for r in range(1, formulas.max_row + 1) if str(cached.cell(r, 4).value or '').startswith('Всего\nзамечаний'))
     assert all(formulas.cell(row, c).alignment.wrap_text for c in (4, 8, 12)) and '&CHAR(10)&' in formulas.cell(row, 4).value, 'two lines in a cell'
     assert row == 4 and formulas.cell(5, 1).value == 'Этап' and formulas.cell(5, 4).value == 'Всего', 'the boxes are right above the table'
@@ -48,18 +48,25 @@ def remarks(path, framed=False):
     assert colors == ['FF996600', 'FF00B050', 'FFFF0000'] and all(formulas.cell(row, c).font.b for c in (4, 8, 12)), colors
     assert all(formulas.cell(row, c).value.startswith('="') and 'COUNTIFS(' in formulas.cell(row, c).value for c in (4, 8, 12))
     area = formulas.print_area if isinstance(formulas.print_area, str) else ','.join(formulas.print_area)
-    assert '$A$1:$S$%d' % formulas.max_row in area.split(',')[0], (area, formulas.max_row)
+    footer = [c.row for c in formulas['A'] if str(c.value or '').startswith('Расшифровка замечаний по реестру')]
+    assert len(footer) == 1 and '$A$1:$S$%d' % (footer[0] - 2) in area.split(',')[0], (area, footer)
+    assert all('COUNTIFS(' in formulas.cell(footer[0] + offset, 1).value for offset in (1, 2, 3))
     return [cached.cell(row, c).value for c in (4, 8, 12)]
+
+def breakdown(path):
+    sheet = load_workbook(path, data_only=True)['СВОД']
+    row = next(c.row for c in sheet['A'] if str(c.value or '').startswith('Расшифровка замечаний по реестру'))
+    return [sheet.cell(row + offset, 1).value for offset in (1, 2, 3)]
 
 
 documents = [{3: 'Том 1', 9: 'Анна', 10: datetime(2026, 10, 2), 12: 1, 13: 1},
-             {3: 'Том 2_фрагмент1', 9: 'Анна', 10: datetime(2026, 10, 2), 12: 1, 19: 'Ошибка описи'},
+             {2: 'Объектные и локальные сметные расчеты', 3: 'Том 2_фрагмент1', 9: 'Анна', 10: datetime(2026, 10, 2), 12: 1, 19: 'Ошибка описи'},
              {3: 'Том 2_фрагмент2', 9: 'Анна', 10: datetime(2026, 10, 2), 12: 1, 20: 'Примечание'},
              {3: 'Том 3', 9: 'Борис', 10: datetime(2026, 10, 3), 12: 2, 14: 1},
              {3: 'Том 3-УЛ', 9: 'Борис', 10: datetime(2026, 10, 3), 12: 2},
              {3: 'Том 4', 9: 'Борис', 10: datetime(2026, 10, 3), 12: 2},
-             {3: 'Том 5', 9: 'Борис', 10: datetime(2026, 10, 5), 12: 3, 13: 1},
-             {3: 'Том 6', 12: 3, 19: 'Не проверен'}]
+             {2: 'Сметная документация', 3: 'Том 5', 9: 'Борис', 10: datetime(2026, 10, 5), 12: 3, 13: 1},
+             {2: 'Сметная документация', 3: 'Том 6', 12: 3, 19: 'Не проверен'}]
 output = book(B / 'svod.xlsx', documents)
 build(output)
 
@@ -77,6 +84,9 @@ m.cell(r['Том 1'], 22, 1); m.cell(r['Том 2_фрагмент1'], 22, dateti
 w.save(output)
 build(output)
 assert remarks(output) == ['Всего\nзамечаний: 3', 'Устранено\nзамечаний: 2', 'Устраняется\nзамечаний: 1']
+assert breakdown(output) == ['Томов с замечаниями — 3, устранено — 2, устраняется — 1.',
+                             'Техническая часть и прочие разделы — 2, устранено — 1, устраняется — 1.',
+                             'Сметные разделы — 1, устранено — 1, устраняется — 0.']
 m = load_workbook(output)[MAIN]
 assert m.cell(r['Том 2_фрагмент1'], 22).value == datetime(2026, 10, 4) and m.cell(r['Том 2_фрагмент1'], 22).is_date, 'a date stays a date, its cell keeps its format'
 assert m.cell(r['Том 1'], 22).value == 1 and m.cell(r['Том 2_фрагмент2'], 22).value == 'нет'
@@ -154,4 +164,61 @@ for c in range(1, 23): m.cell(9, c, c)
 w.save(moved)
 assert build(moved)['Documents'] == 2
 assert remarks(moved) == ['Всего\nзамечаний: 2', 'Устранено\nзамечаний: 0', 'Устраняется\nзамечаний: 2']
+
+# A hand-entered archive supplies the starting totals. Later runs use the last saved register snapshot.
+archive='СВОД для архива'
+carry=book(B/'carry.xlsx',[
+    {3: 'Технический том', 9: 'Анна', 10: datetime(2026, 10, 2), 12: 1, 13: 1},
+    {2: 'Объектные и локальные сметные расчеты', 3: '960-01-6674-СМ1', 9: 'Анна',
+     10: datetime(2026, 10, 4), 12: 2, 20: 'Есть замечание'},
+])
+w=load_workbook(carry)
+s=w.create_sheet(archive)
+s['A2']='По состоянию на 17:00 02.10.2026'
+s['D4']='Всего замечаний'
+s['H4']='Устранено замечаний'
+s['L4']='Устраняется замечаний'
+s['G4'],s['K4'],s['O4']=10,3,7
+w.save(carry)
+
+def carry_counts(total, resolved):
+    assert remarks(carry,sheet=archive)==[
+        f'Всего\nзамечаний: {total}',f'Устранено\nзамечаний: {resolved}',f'Устраняется\nзамечаний: {total-resolved}',
+    ]
+
+def blue_names(path):
+    w=load_workbook(path)
+    sheet=w[MAIN]
+    rules=[(area,rule) for area in sheet.conditional_formatting for rule in area.rules
+           if rule.formula==['N("ReviewMerge.EstimateRemarks")=0']]
+    for _,rule in rules:
+        assert rule.dxf.font.color.rgb=='FF0070C0'
+    return [str(area.sqref) for area,_ in rules]
+
+switch='--carry-forward-remarks'
+build(carry,switch,'--recalculate-history')
+carry_counts(11,3)
+w=load_workbook(carry,data_only=True)
+assert any(cell.value=='Изменение по реестру — 1, устранено — 0, устраняется — 1.' for cell in w[archive]['A'])
+w=load_workbook(carry)
+estimate=next(cell for cell in w[archive]['A'] if str(cell.value or '').startswith('="Сметные разделы'))
+assert estimate.font.color.rgb=='FF0070C0' and blue_names(carry)==['C8']
+build(carry,switch,'--recalculate-history')
+carry_counts(11,3)
+assert blue_names(carry)==['C8']
+
+# A resolution on an earlier volume changes the result, even on a repeated report date.
+w=load_workbook(carry)
+sheet=w[MAIN]
+column=next(c.column for c in sheet[5] if c.value=='Замечания устранены')
+sheet.cell(7,column,'да')
+w.save(carry)
+build(carry,switch,'--recalculate-history')
+carry_counts(11,4)
+build(carry,switch,'--recalculate-history','--notes-not-remarks')
+carry_counts(11,4)
+assert not blue_names(carry)
+build(carry,'--recalculate-history')
+carry_counts(2,1)
+
 print('Remarks summary tests passed: resolved column, merge from files, a mark in any part resolves the volume, two-line values above the summary table with or without frames, formulas, bold non-zero work totals and unmerged title, notes as a remark or a comment, moved numbers row not resolved')

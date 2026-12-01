@@ -12,8 +12,10 @@ namespace ReviewMerge {
         const string CalculationMarker="ReviewMerge.FirstDates.v3";
         const string ReceivedTotalsMarker="ReviewMerge.ReceivedTotals.v1";
         const int ReceivedTotalsColumn=5;
-        const int AssignedBoxReviewer=51,AssignedBoxDate=52,SavedBoxText=53,SavedBoxList=54,HelperWidth=55,MinSlots=7,SpareDays=2,SparePeople=2,SpareBoxes=3;
-        sealed class VolumeRecord {public string List="",Who,Raw="",Kind="";public List<string> Boxes=new List<string>();public double? Date;public int Issue,Resolved;public bool IsVolume=true;}
+        const int AssignedBoxReviewer=51,AssignedBoxDate=52,SavedBoxText=53,SavedBoxList=54,
+            EstimateFile=55,EstimateVolume=56,HelperWidth=57,MinSlots=7,SpareDays=2,SparePeople=2,SpareBoxes=3;
+        const string EstimateSection="смет", EstimateVolumeHeader="Том сметного раздела";
+        sealed class VolumeRecord {public string List="",Who,Raw="",Kind="";public List<string> Boxes=new List<string>();public double? Date;public int Issue,Resolved;public bool IsVolume=true,Estimate;}
         // One day of the reference sheet: box slots, the "boxes / volumes" total and the note column. A spare day gets a date when a new date appears in the main sheet.
         sealed class DayBlock {public double? Date;public int Start,Slots;public int Total{get{return Start+Slots;}}public int Note{get{return Start+Slots+1;}}}
         sealed class Person {public string Name;public int Row;public bool FromSheet,Used;}
@@ -22,7 +24,7 @@ namespace ReviewMerge {
             public double? ReceivedBoxes,ReceivedVolumes;
             public bool ReceivedTotalsMigrated;
             // Totals: the rows "ИТОГО проверено коробов / томов" below the reviewers; OldDayEnd is the last row of reviewers and totals in the previous sheet.
-            public int Helper,End,OldHelper,OldEnd,OldTotals=42,OldDayEnd=43,Totals=42,ManifestStart,BoxEnd,ManifestEnd,BoxCount,OldBlocksEnd=1,BlocksEnd=1,Shift,ManifestColumn=5,OldStart;
+            public int Helper,End,OldHelper,OldHelperWidth,OldEnd,OldTotals=42,OldDayEnd=43,Totals=42,ManifestStart,BoxEnd,ManifestEnd,BoxCount,OldBlocksEnd=1,BlocksEnd=1,Shift,ManifestColumn=5,OldStart;
             // A sheet of this version: its generated cells are formulas, so a typed value among them is user text.
             public bool Ours;
             public readonly List<DayBlock> Blocks=new List<DayBlock>(),OldBlocks=new List<DayBlock>();
@@ -162,6 +164,7 @@ namespace ReviewMerge {
         }
         ReferenceLayout PrepareReference(MergeResult result,List<double?> dates,List<int> issues,DateTime asOf,int minHelper) {
             string path=PathFor("Справка по томам");var layout=new ReferenceLayout{Previous=path==null?null:Xml(path)};var old=layout.Previous;layout.OldHelper=HelperStart(old);
+            layout.OldHelperWidth=layout.OldHelper>0&&Text(Value(At(old,6,layout.OldHelper+EstimateVolume)))==EstimateVolumeHeader?HelperWidth:EstimateFile;
             ReadReceivedTotals(layout,path);
             layout.OldEnd=layout.OldHelper>0?Convert.ToInt32(Value(At(old,1,layout.OldHelper+4))??43,Inv):43;
             if(old!=null) {
@@ -253,7 +256,8 @@ namespace ReviewMerge {
             layout.Boxes.AddRange(layout.BoxFiles.SelectMany(v=>v.Boxes).Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(v=>v.Substring(0,v.IndexOf('|')),StringComparer.Ordinal).ThenBy(BoxSortKey,StringComparer.Ordinal));
             layout.BoxCount=layout.Boxes.Count;layout.ManifestStart=Math.Max(48,layout.SpareRows.Max()+6);layout.BoxEnd=layout.ManifestStart+layout.Boxes.Count-1;layout.ManifestEnd=layout.BoxEnd+SpareBoxes;
-            int existingEnd=old==null?1:old.Root.Element(N+"sheetData").Elements(N+"row").Elements(N+"c").Select(e=>Column((string)e.Attribute("r"))).Where(c=>layout.OldHelper==0||c<layout.OldHelper).DefaultIfEmpty(1).Max();
+            int existingEnd=old==null?1:old.Root.Element(N+"sheetData").Elements(N+"row").Elements(N+"c").Select(e=>Column((string)e.Attribute("r")))
+                .Where(c=>layout.OldHelper==0||c<layout.OldHelper||c>=layout.OldHelper+layout.OldHelperWidth).DefaultIfEmpty(1).Max();
             if(layout.OldBlocks.Count>0&&existingEnd>layout.OldBlocksEnd)existingEnd+=layout.Shift;
             layout.End=Math.Max(existingEnd,layout.BlocksEnd);
             layout.Helper=Math.Min(16384-HelperWidth,Math.Max(Math.Max(96,layout.End+3),minHelper));return layout;
@@ -307,7 +311,7 @@ namespace ReviewMerge {
             if(old!=null)foreach(var row in old.Root.Element(N+"sheetData").Elements(N+"row")){
                 int rn=(int)row.Attribute("r");g.Templates[rn]=new XElement(row);
                 foreach(var c in row.Elements(N+"c")){
-                    int col=Column((string)c.Attribute("r"));if(l.OldHelper>0&&col>=l.OldHelper&&col<l.OldHelper+HelperWidth)continue;
+                    int col=Column((string)c.Attribute("r"));if(l.OldHelper>0&&col>=l.OldHelper&&col<l.OldHelper+l.OldHelperWidth)continue;
                     // Notes stay with their day and person; other cells of the days are rebuilt, text typed among them is kept.
                     var block=rn>=8&&rn<=l.OldDayEnd?OldBlockAt(col):null;
                     if(block!=null){if(col==block.Note&&rn>=10)notes.Add(Tuple.Create(rn,block,c));else if(l.Ours&&rn>=12&&typed(c))kept.Add(Tuple.Create(rn,col,c));continue;}

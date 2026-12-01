@@ -62,7 +62,7 @@ namespace ReviewMerge {
             return Regex.Replace(formula,@"""(?:[^""]|"""")*""|(?<![\p{L}\p{N}_])(?:(?<sheet>'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_. ]*)!)?(?<a>\$?[A-Z]{1,3}\$?\d+)(?::(?<b>\$?[A-Z]{1,3}\$?\d+))?",m=>{
                 if(!m.Groups["a"].Success)return m.Value;
                 string sheet=m.Groups["sheet"].Value.Trim('\'').Replace("''","'");
-                if(sheet!=""&&!string.Equals(sheet,"Свод",StringComparison.OrdinalIgnoreCase)||sheet==""&&external)return m.Value;
+                if(sheet!=""&&!Is(ReplaceSummaryLinks(Sheet(sheet)),Sheet(summaryTab))||sheet==""&&external)return m.Value;
                 ReportAddress a,b;string rawA=m.Groups["a"].Value,rawB=m.Groups["b"].Value;
                 if(!reportAddresses.TryGetValue(rawA.Replace("$",""),out a))return m.Value;
                 if(rawB!=""&&(!reportAddresses.TryGetValue(rawB.Replace("$",""),out b)||a.Sheet!=b.Sheet))throw new System.IO.InvalidDataException("Формула с диапазоном между разными таблицами: "+m.Value+". Сводный документ не изменён.");
@@ -81,7 +81,7 @@ namespace ReviewMerge {
             int index=book.Root.Element(N+"sheets").Elements().TakeWhile(s=>!string.Equals((string)s.Attribute("name"),name,StringComparison.OrdinalIgnoreCase)).Count();
             var names=book.Root.Element(N+"definedNames");if(names==null){names=new XElement(N+"definedNames");var calc=book.Root.Element(N+"calcPr");if(calc!=null)calc.AddBeforeSelf(names);else book.Root.Add(names);}
             names.Elements().Where(e=>(int?)e.Attribute("localSheetId")==index&&((string)e.Attribute("name")=="_xlnm.Print_Area"||(string)e.Attribute("name")=="_xlnm.Print_Titles")).Remove();
-            names.Add(new XElement(N+"definedName",new XAttribute("name","_xlnm.Print_Area"),new XAttribute("localSheetId",index),string.Join(",",printAreas.Select(a=>"'"+name+"'!"+Regex.Replace(a,@"([A-Z]+)(\d+)","$$$1$$$2")))));
+            names.Add(new XElement(N+"definedName",new XAttribute("name","_xlnm.Print_Area"),new XAttribute("localSheetId",index),string.Join(",",printAreas.Select(a=>Sheet(name)+Regex.Replace(a,@"([A-Z]+)(\d+)","$$$1$$$2")))));
         }
         void PolishSplitReport(XDocument doc,string name) {
             var rows=doc.Root.Element(N+"sheetData").Elements(N+"row").ToList();
@@ -100,11 +100,11 @@ namespace ReviewMerge {
             // Already split (or another custom template): retain it and update all report links.
             if(typesRow==0||remarksRow==0||workRow==0||altRow==0){
                 UpdateStageCaptions(source.Descendants(N+"c"),stage);
-                PutSheet("СВОД",source);
+                PutSheet(summaryTab,source);
                 foreach(string name in new[]{"Стат. по типам","Стат. по зам.","Итоги работы"}){string path=PathFor(name);if(path==null)continue;var doc=Xml(path);RefreshFormattedSummary(doc,referenceLayout.Helper,referenceLayout.BoxFiles.Count+6,referenceLayout.Volumes.Count+6);PolishSplitReport(doc,name);UpdateStageCaptions(doc.Descendants(N+"c"),stage);PutSheet(name,doc);}
                 return;
             }
-            string[] sheetNames={"СВОД","Стат. по типам","Стат. по зам.","Итоги работы"};var grids=sheetNames.ToDictionary(n=>n,n=>new Grid());var mergeLists=sheetNames.ToDictionary(n=>n,n=>new List<string>());
+            string[] sheetNames={summaryTab,"Стат. по типам","Стат. по зам.","Итоги работы"};var grids=sheetNames.ToDictionary(n=>n,n=>new Grid());var mergeLists=sheetNames.ToDictionary(n=>n,n=>new List<string>());
             var cells=source.Root.Element(N+"sheetData").Elements(N+"row").Elements(N+"c").ToDictionary(c=>(string)c.Attribute("r"));
             var rows=source.Root.Element(N+"sheetData").Elements(N+"row").ToDictionary(r=>(int)r.Attribute("r"));
             Func<int,int,XElement> at=(r,c)=>{XElement e;cells.TryGetValue(MergeEngine.ExcelColumn(c)+r,out e);return e;};
@@ -156,8 +156,8 @@ namespace ReviewMerge {
             mergeLists[sheetNames[1]].Add("A1:V1");mergeLists[sheetNames[2]].Add("A1:P1");
             foreach(var grid in grids.Values)UpdateStageCaptions(grid.Rows.Values.SelectMany(r=>r.Values),stage);
             foreach(string name in sheetNames)foreach(var cell in grids[name].Rows.Values.SelectMany(r=>r.Values)){var f=cell.Element(N+"f");if(f!=null)f.Value=RemapReportFormula(f.Value,name);}
-            foreach(string path in entries.Keys.Where(p=>p.StartsWith("xl/worksheets/",StringComparison.Ordinal)&&p.EndsWith(".xml",StringComparison.Ordinal)&&p!=PathFor("Свод")).ToList()){
-                var doc=Xml(path);bool changed=false;foreach(var f in doc.Descendants(N+"f"))if(f.Value.Contains("Свод")||f.Value.Contains("СВОД")){string next=RemapReportFormula(f.Value,null,true);if(next!=f.Value){f.Value=next;changed=true;}}if(changed)Store(path,doc);
+            foreach(string path in entries.Keys.Where(p=>p.StartsWith("xl/worksheets/",StringComparison.Ordinal)&&p.EndsWith(".xml",StringComparison.Ordinal)&&p!=PathFor(summaryTab)).ToList()){
+                var doc=Xml(path);bool changed=false;foreach(var f in doc.Descendants(N+"f"))if(f.Value.IndexOf(summaryTab,StringComparison.OrdinalIgnoreCase)>=0||ReplaceSummaryLinks(f.Value)!=f.Value){string next=RemapReportFormula(f.Value,null,true);if(next!=f.Value){f.Value=next;changed=true;}}if(changed)Store(path,doc);
             }
             var sourceCols=source.Root.Element(N+"cols");var sourceColumns=sourceCols==null?new List<XElement>{Col(1,1,10),Col(2,2,28),Col(3,22,11)}:sourceCols.Elements().ToList();Func<int,List<XElement>> columns=width=>sourceColumns.Where(c=>(int)c.Attribute("min")<=width).Select(c=>{var e=new XElement(c);if((int)e.Attribute("max")>width)e.SetAttributeValue("max",width);return e;}).ToList();
             // Empty cells beside the two small tables must have no table borders.

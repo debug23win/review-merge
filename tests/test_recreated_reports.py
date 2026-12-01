@@ -218,6 +218,67 @@ def test_layout_migration():
     custom = B / 'custom.xlsx'; run(custom, source); validate(custom)
 
 
+def test_summary_sheet_name():
+    target = B / 'summary-sheet.xlsx'
+    archive = 'СВОД для архива'
+    custom = "Свод, объект О'А"
+    plain = 'Итог'
+    book = load_workbook(ROOT / 'tests/fixtures/Анна.xlsx')
+    standard = next((s for s in book if s.title.upper() == 'СВОД'), None)
+    if standard is None:
+        standard = book.create_sheet('СВОД')
+    standard['A18'] = 'Примечание: данные из старого свода'
+    archived = book.create_sheet(archive)
+    archived['A2'] = 'По состоянию на 17:00 04.10.2026'
+    archived['B20'] = 'Примечание:'
+    archived['B21'] = 'Сметы отозваны на доработку'
+    links = book.create_sheet('Связи')
+    links['A1'] = f"='{standard.title}'!D8+'{archive}'!F8"
+    links['A2'] = '="СВОД!D8"'
+    links.print_area = 'A1:A2'
+    book.save(target)
+    book.close()
+
+    def check_sheet(name):
+        book = load_workbook(target)
+        escaped = name.replace("'", "''")
+        assert book.active.title == name
+        assert {archive, standard.title, custom, plain, 'СВОД'}.intersection(book.sheetnames) == {name}
+        assert book[name]['D5'].value == 'Всего'
+        assert book[name].print_area and book['Связи'].print_area
+        assert book['Связи']['A1'].value == f"='{escaped}'!D8+'{escaped}'!F8"
+        assert book['Связи']['A2'].value == '="СВОД!D8"'
+        text = [c.value for c in book[name]['A'] if c.data_type == 's']
+        assert text.count('Сметы отозваны на доработку') == 1
+        assert 'Примечание: По состоянию на 17:00 04.10.2026' in text
+        assert 'Примечание: данные из старого свода' in text
+        book.close()
+
+    run(target, target, AS_OF, '--recalculate-history')
+    check_sheet(archive)
+    run(target, target, AS_OF, '--recalculate-history', f'--summary-sheet={custom}')
+    check_sheet(custom)
+    pdf = B / 'custom-summary.pdf'
+    subprocess.run([str(ROOT / 'Свод_проверки.exe'), '--pdf', str(target), AS_OF.strftime('%Y-%m-%d'),
+                    '--pdf-combined', '--pdf-name=custom-summary'], check=True, timeout=90)
+    assert pdf.read_bytes().startswith(b'%PDF-')
+    run(target, target, AS_OF, '--recalculate-history', f'--summary-sheet={plain}')
+    check_sheet(plain)
+    book = load_workbook(target)
+    book.defined_names['_ReviewMergeSummarySheet'].attr_text = plain + '!$A$1'
+    book.save(target)
+    book.close()
+    run(target, target, AS_OF, '--recalculate-history')
+    check_sheet('СВОД')
+
+    saved = hashlib.sha256(target.read_bytes()).digest()
+    rejected = subprocess.run([str(ROOT / 'Свод_проверки.exe'), '--batch', str(target),
+                               AS_OF.strftime('%Y-%m-%d'), MAIN, str(target),
+                               '--recalculate-history', f'--summary-sheet={MAIN}'], timeout=90)
+    assert rejected.returncode != 0
+    assert hashlib.sha256(target.read_bytes()).digest() == saved
+
+
 def artificial_source(path, empty=False):
     """Use real register headers with entirely artificial, deterministic review rows."""
     book = load_workbook(ROOT / 'tests/fixtures/Анна.xlsx')
@@ -280,9 +341,10 @@ def artificial_source(path, empty=False):
 
 
 def assert_remarks_row(summary, last):
-    """The volumes with remarks are in row 4, right above the «СВОД» table; the table ends at the last row of the sheet."""
+    """The volumes with remarks sit above the table; the breakdown sits below the print area."""
     text = str(summary.cell(4, 4).value)
-    assert summary.max_row == last and text.startswith('="Всего"&CHAR(10)&"замечаний: "'), (last, summary.max_row, text)
+    assert str(summary.print_area).endswith(f'$S${last}') and text.startswith('="Всего"&CHAR(10)&"замечаний: "'), (last, summary.print_area, text)
+    assert summary.cell(last + 2, 1).value.startswith('Расшифровка замечаний по реестру')
     assert summary.cell(5, 1).value == 'Этап' and summary.cell(8, 1).value == 'Этап 1'
 
 
@@ -387,7 +449,7 @@ def test_reviewer_histories_and_global_totals():
     global_cumulative = [0, 0]
     assert_remarks_row(summary, 7 + len(dates) * (len(reviewers) + 1))
     assert summary.max_column == 19
-    assert sheet_xml(target, 'СВОД').find('s:dimension', NS).get('ref') == 'A1:S27'
+    assert sheet_xml(target, 'СВОД').find('s:dimension', NS).get('ref') == 'A1:S33'
     seen = []
     for index, date in enumerate(dates):
         row = 8 + index * (len(reviewers) + 1)
@@ -742,7 +804,7 @@ def test_only_unqualified_reviewers():
     assert_cached(book['Итоги работы'], cached['Итоги работы'], 6, 4, 0)
     summary = book['СВОД']
     assert_remarks_row(summary, 7 + len(dates))
-    assert [summary.cell(row, 2).value for row in range(8, summary.max_row + 1)] == dates
+    assert [summary.cell(row, 2).value for row in range(8, 8 + len(dates))] == dates
     assert not any(dim.outlineLevel for dim in summary.row_dimensions.values())
     as_of_row = 8 + dates.index(AS_OF)
     assert_cached(summary, cached['СВОД'], as_of_row, 8, 2)
@@ -754,6 +816,7 @@ def test_only_unqualified_reviewers():
 
 if __name__ == '__main__':
     test_layout_migration()
+    test_summary_sheet_name()
     test_reviewer_histories_and_global_totals()
     test_preserve_plan_from_renamed_reference()
     test_total_volumes_only_in_checked_boxes()

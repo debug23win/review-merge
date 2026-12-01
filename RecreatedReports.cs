@@ -9,7 +9,182 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace ReviewMerge {
+    internal static class SummaryTab {
+        internal const string Archive = "СВОД для архива", Standard = "СВОД", Marker = "_ReviewMergeSummarySheet";
+
+        internal static string Resolve(string preferred, Func<string,bool> exists) {
+            string name = (preferred ?? "").Trim();
+            if (name == "" || string.Equals(name, Archive, StringComparison.OrdinalIgnoreCase))
+                return exists(Archive) ? Archive : Standard;
+            if (name.Length > 31 || name.IndexOfAny(new[]{':','\\','/','?','*','[',']'}) >= 0 ||
+                name.Any(char.IsControl) || name.StartsWith("'") || name.EndsWith("'") ||
+                string.Equals(name, "History", StringComparison.OrdinalIgnoreCase))
+                throw new InputError("Недопустимое имя сводной вкладки «" + name + "». Укажите имя листа Excel длиной до 31 символа.");
+            return name;
+        }
+
+        internal static string Tracked(XDocument workbook) {
+            var ns = workbook.Root.Name.Namespace;
+            var names = workbook.Root.Element(ns + "definedNames");
+            if (names == null) return null;
+            var marker = names.Elements(ns + "definedName").FirstOrDefault(e =>
+                (string)e.Attribute("name") == Marker && e.Attribute("localSheetId") == null);
+            if (marker == null) return null;
+            var address = Regex.Match(marker.Value, @"^(?:'((?:[^']|'')+)'|([^'!]+))!\$A\$1$",RegexOptions.IgnoreCase);
+            if (!address.Success) return null;
+            return address.Groups[1].Success ? address.Groups[1].Value.Replace("''", "'") : address.Groups[2].Value;
+        }
+    }
+
     public sealed partial class XlsxWriter {
+        string summaryTab;
+        Regex retiredSummaryLinks;
+        readonly List<string[]> summaryNotes = new List<string[]>();
+
+        void PrepareSummaryTab(string mainName) {
+            var sheets = book.Root.Element(N + "sheets").Elements(N + "sheet").ToList();
+            Func<XElement,string> name = e => (string)e.Attribute("name");
+            var reserved = new HashSet<string>(new[]{mainName.Trim(), "Справка по томам", "Проверяющие",
+                "Стат. по типам", "Стат. по зам.", PdfSettings.PdWork, RdEngine.RdWork, "Статистика", "Элементы",
+                "Ведомость", "Проверка актов", "История проверок", "Конфликты свода", "Проблемы данных"},
+                StringComparer.OrdinalIgnoreCase);
+            summaryTab = SummaryTab.Resolve(options.SummarySheetName, n => PathFor(n) != null);
+            if (reserved.Contains(summaryTab))
+                throw new InputError("Имя «" + summaryTab + "» занято основным или служебным листом. Задайте другое имя сводной вкладки.");
+
+            string tracked = SummaryTab.Tracked(book);
+            var oldReports = sheets.Where(e => !reserved.Contains(name(e).Trim()) &&
+                (Is(name(e).Trim(),SummaryTab.Standard) || Is(name(e).Trim(),SummaryTab.Archive) ||
+                 Is(name(e).Trim(),tracked))).ToList();
+            var target = sheets.FirstOrDefault(e => Is(name(e).Trim(),summaryTab)) ??
+                oldReports.FirstOrDefault(e => Is(name(e).Trim(),tracked)) ??
+                oldReports.FirstOrDefault(e => Is(name(e).Trim(),SummaryTab.Archive)) ??
+                oldReports.FirstOrDefault();
+            if (target != null) {
+                previousSummaryName=name(target).Trim();
+                ReadSummaryNotes(Xml(PathFor(name(target))));
+            }
+            var retired = new List<string>();
+            foreach (var sheet in oldReports.Where(e => e != target)) {
+                ReadSummaryNotes(Xml(PathFor(name(sheet))));
+                retired.Add(name(sheet));
+                RemoveSheet(sheet, PathFor(name(sheet)));
+            }
+            if (target != null) {
+                if (!Is(name(target),summaryTab)) retired.Add(name(target));
+                target.SetAttributeValue("name",summaryTab);
+                target.SetAttributeValue("state",null);
+            }
+
+            var names = DefinedNames();
+            names.Elements(N + "definedName").Where(e =>
+                (string)e.Attribute("name") == SummaryTab.Marker && e.Attribute("localSheetId") == null).Remove();
+            if (retired.Count > 0) {
+                string quoted = string.Join("|", retired.Select(n => Regex.Escape(Sheet(n))));
+                string bare = string.Join("|", retired.Select(n => Regex.Escape(n + "!")));
+                retiredSummaryLinks = new Regex("\"(?:[^\"]|\"\")*\"|(?<tab>" + quoted +
+                    @"|(?<![\p{L}\p{N}_.\]'])(?:" + bare + "))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                foreach (var item in names.Elements(N + "definedName")) item.Value = ReplaceSummaryLinks(item.Value);
+            }
+            names.Add(new XElement(N + "definedName", new XAttribute("name",SummaryTab.Marker),
+                new XAttribute("hidden",1),Sheet(summaryTab) + "$A$1"));
+        }
+
+        string ReplaceSummaryLinks(string formula) {
+            return retiredSummaryLinks == null ? formula :
+                retiredSummaryLinks.Replace(formula, m => m.Groups["tab"].Success ? Sheet(summaryTab) : m.Value);
+        }
+
+        bool RefreshSummaryLinks(XDocument sheet) {
+            if (retiredSummaryLinks == null) return false;
+            bool changed = false;
+            foreach (var cell in sheet.Descendants().Where(e => e.Name == N + "f" || e.Name == N + "formula" ||
+                e.Name == N + "formula1" || e.Name == N + "formula2")) {
+                string next = ReplaceSummaryLinks(cell.Value);
+                if (next != cell.Value) { cell.Value = next; changed = true; }
+            }
+            foreach (var destination in sheet.Descendants(N + "hyperlink").Attributes("location")) {
+                string next = ReplaceSummaryLinks(destination.Value);
+                if (next != destination.Value) { destination.Value = next; changed = true; }
+            }
+            return changed;
+        }
+
+        static bool IsSummaryNote(string text) {
+            return text.StartsWith("Примечание",StringComparison.OrdinalIgnoreCase) ||
+                text.StartsWith("Примечания",StringComparison.OrdinalIgnoreCase);
+        }
+
+        static string RemarkOffset(string formula,int offset) {
+            return offset==0?formula:formula+(offset>0?"+":"")+offset.ToString(Inv);
+        }
+
+        void WriteRemarksBreakdown(Grid grid,List<string> merges,ref int row,DateTime asOf,List<VolumeRecord> remarked,
+            string criteria,string resolvedCriterion,string estimateRange,int heading,int body,int estimateStyle) {
+            int closed = remarked.Count(v=>v.Resolved==1);
+            int estimates = remarked.Count(v=>v.Estimate);
+            int closedEstimates = remarked.Count(v=>v.Estimate&&v.Resolved==1);
+            string estimateCriterion = ","+estimateRange+",1";
+            string all = "COUNTIFS("+criteria+")", done = "COUNTIFS("+criteria+resolvedCriterion+")";
+            string estimateAll = "COUNTIFS("+criteria+estimateCriterion+")";
+            string estimateDone = "COUNTIFS("+criteria+estimateCriterion+resolvedCriterion+")";
+
+            int next = row+1;
+            Action<string,int,string> add = (text,style,formula)=>{
+                grid.Set(next,1,text,style,formula);
+                merges.Add("A"+next+":S"+next);
+                next++;
+            };
+            add("Расшифровка замечаний по реестру на "+asOf.ToString("dd.MM.yyyy",Inv),heading,null);
+            Action<string,RemarkTotals,string,string,int> line = (label,totals,countFormula,resolvedFormula,style)=>{
+                string start=label+" — ", mid=", устранено — ", end=", устраняется — ";
+                string text=start+totals.Total+mid+totals.Resolved+end+totals.Open+".";
+                string formula=countFormula==null?null:Literal(start)+"&("+countFormula+")&"+Literal(mid)+"&("+resolvedFormula+")&"+
+                    Literal(end)+"&("+countFormula+"-("+resolvedFormula+"))&"+Literal(".");
+                add(text,style,formula);
+            };
+            var actual=new RemarkTotals(remarked.Count,closed);
+            var estimate=new RemarkTotals(estimates,closedEstimates);
+            line("Томов с замечаниями",actual,all,done,body);
+            line("Техническая часть и прочие разделы",actual.Minus(estimate),all+"-"+estimateAll,done+"-"+estimateDone,body);
+            line("Сметные разделы",estimate,estimateAll,estimateDone,estimateStyle);
+            if(previousRemarks!=null) {
+                var previousActual=previousRemarks.Actual(options.NotesCount);
+                var previous=previousRemarks.Reported;
+                var offset=previous.Minus(previousActual);
+                line("Прежние итоги на "+previousRemarks.Date.ToString("dd.MM.yyyy",Inv),previous,null,null,body);
+                line("Изменение по реестру",actual.Minus(previousActual),RemarkOffset(all,-previousActual.Total),
+                    RemarkOffset(done,-previousActual.Resolved),body);
+                line("Итог с переносом",actual.Plus(offset),RemarkOffset(all,offset.Total),RemarkOffset(done,offset.Resolved),body);
+            }
+            add("Каждый проверенный том учитывается один раз. Сметные разделы определяются по графе «Наименование раздела» в реестре.",body,null);
+            row=next;
+        }
+
+        void ReadSummaryNotes(XDocument previous) {
+            var data = previous.Root.Element(N + "sheetData");
+            if (data == null) return;
+            var rows = data.Elements(N + "row").ToList();
+            string caption = Text(Value(At(previous,2,1)));
+            bool dated = caption.StartsWith("По состоянию на",StringComparison.OrdinalIgnoreCase);
+            for (int i = 0; i < rows.Count; i++) {
+                foreach (var cell in rows[i].Elements(N + "c").Where(c => c.Element(N + "f") == null)) {
+                    string text = Value(cell) as string;
+                    if (text == null || !IsSummaryNote(text)) continue;
+                    var lines = new List<string>{dated ? text + " " + caption : text};
+                    int col = Column((string)cell.Attribute("r"));
+                    for (int j = i + 1; j < rows.Count && (int)rows[j].Attribute("r") == (int)rows[i].Attribute("r") + j - i; j++) {
+                        var filled = rows[j].Elements(N + "c").Where(c => c.Element(N + "f") != null || Text(Value(c)) != "").Take(2).ToList();
+                        if (filled.Count != 1 || Column((string)filled[0].Attribute("r")) != col ||
+                            filled[0].Element(N + "f") != null) break;
+                        string continuation = Value(filled[0]) as string;
+                        if (continuation == null || IsSummaryNote(continuation)) break;
+                        lines.Add(continuation);
+                    }
+                    if (!summaryNotes.Any(block => block.SequenceEqual(lines))) summaryNotes.Add(lines.ToArray());
+                }
+            }
+        }
         int? SingleStage(IEnumerable<object> values) {
             var stages = values.SelectMany(Rules.StageNumbers).Distinct().Take(2).ToList();
             return stages.Count == 1 ? (int?)stages[0] : null;
@@ -136,7 +311,7 @@ namespace ReviewMerge {
             return lines<=1?0:lines*15+4;
         }
         int SummaryStylesBase,RecreatedGrayFill,RecreatedDecimal;
-        void WriteRecreatedReports(MergeResult result,List<double> calendar,DateTime asOf,List<double?> dates,List<int> issues,List<int[]> typeCounts,XDocument previous,int stageNumber) {
+        void WriteRecreatedReports(MergeResult result,List<double> calendar,DateTime asOf,List<double?> dates,List<int> issues,List<int[]> typeCounts,int stageNumber) {
             string stageLabel=StageLabel(stageNumber);
             var l=referenceLayout;int h=l.Helper,fl=Math.Max(7,result.Rows.Count+6),vl=Math.Max(7,l.Volumes.Count+6);
             // Every day of the reports is calculated from the current data at every build.
@@ -227,15 +402,37 @@ namespace ReviewMerge {
             main.Set(top+3,1,stageLabel,plain);if(mr>top+4)mm.Add("A"+(top+3)+":A"+(mr-1));TableEdges(main,top,mr-1,19,Enumerable.Range(0,8).Select(i=>5+2*i),new[]{2,3,4,8,12,16},top+2);
             // Volumes with remarks right above the table: checked up to the report date, resolved in «Замечания устранены», still being resolved.
             // Each is two lines of plain text over its block (Всего, Проверено, Осталось проверить), framed when the option says so.
-            {double cut=asOf.ToOADate();var remarked=l.Volumes.Where(v=>v.IsVolume&&v.Issue==1&&v.Date.HasValue&&v.Date.Value>0&&v.Date.Value<=cut).ToList();int resolved=remarked.Count(v=>v.Resolved==1);
-                string all="COUNTIFS("+vd+",\">0\","+vd+",\"<=\"&"+cutoff+","+isv+",1,"+vi+",1)",done="COUNTIFS("+vd+",\">0\","+vd+",\"<=\"&"+cutoff+","+isv+",1,"+vi+",1,"+range(50,vl)+",1)";
-                var boxes=new[]{Tuple.Create(4,"Всего\nзамечаний: ",gold,remarked.Count,all),Tuple.Create(8,"Устранено\nзамечаний: ",green,resolved,done),Tuple.Create(12,"Устраняется\nзамечаний: ",red,remarked.Count-resolved,all+"-"+done)};
+            int printLast=mr-1;
+            {double cut=asOf.ToOADate();var remarked=l.Volumes.Where(v=>IsRemarkedVolume(v,cut)).ToList();
+                var snapshot=CountRemarkSnapshot(result,l.VolumeGroups,asOf,resolvedColumn>0);
+                var actual=snapshot.Actual(options.NotesCount);
+                var offset=previousRemarks==null?new RemarkTotals():previousRemarks.Reported.Minus(previousRemarks.Actual(options.NotesCount));
+                snapshot.Reported=actual.Plus(offset);
+                if(!snapshot.Reported.Valid)
+                    throw new InvalidDataException("Перенос прошлых итогов даёт недопустимые значения замечаний. Проверьте итоги предыдущего свода.");
+                SaveRemarkSnapshot(snapshot);
+                string criteria=vd+",\">0\","+vd+",\"<=\"&"+cutoff+","+isv+",1,"+vi+",1",resolvedCriterion=","+range(50,vl)+",1";
+                string all=RemarkOffset("COUNTIFS("+criteria+")",offset.Total),done=RemarkOffset("COUNTIFS("+criteria+resolvedCriterion+")",offset.Resolved);
+                var boxes=new[]{Tuple.Create(4,"Всего\nзамечаний: ",gold,snapshot.Reported.Total,all),
+                    Tuple.Create(8,"Устранено\nзамечаний: ",green,snapshot.Reported.Resolved,done),
+                    Tuple.Create(12,"Устраняется\nзамечаний: ",red,snapshot.Reported.Open,all+"-("+done+")")};
                 int line=top-1;
                 foreach(var b in boxes){int st=RecreatedStyle(b.Item3,true);if(!options.RemarksWithBorders)st=ReportStyle(st,"none","none","none","none");
                     string[] parts=b.Item2.Split('\n');
                     for(int c=b.Item1;c<b.Item1+4;c++)main.Set(line,c,null,st);main.Set(line,b.Item1,b.Item2+b.Item4.ToString(Inv),st,Literal(parts[0])+"&CHAR(10)&"+Literal(parts[1])+"&("+b.Item5+")");mm.Add(MergeEngine.ExcelColumn(b.Item1)+line+":"+MergeEngine.ExcelColumn(b.Item1+3)+line);}
-                main.Heights[line]=34;}
-            SaveReport("СВОД",main,19,new[]{Col(1,1,10),Col(2,2,28),Col(3,3,10)}.Concat(Enumerable.Range(4,16).Select(c=>Col(c,c,c%2==1?7:11))),mm,new[]{"A1:S"+(mr-1)});
+                main.Heights[line]=34;
+                WriteRemarksBreakdown(main,mm,ref mr,asOf,remarked,criteria,resolvedCriterion,range(EstimateVolume,vl),heading,
+                    RecreatedStyle(black,false,table:false),RecreatedStyle(blue,false,table:false));
+            }
+            foreach (var block in summaryNotes) {
+                mr++;
+                foreach (string text in block) {
+                    main.Set(mr,1,text,heading);
+                    mm.Add("A"+mr+":S"+mr);
+                    mr++;
+                }
+            }
+            SaveReport(summaryTab,main,19,new[]{Col(1,1,10),Col(2,2,28),Col(3,3,10)}.Concat(Enumerable.Range(4,16).Select(c=>Col(c,c,c%2==1?7:11))),mm,new[]{"A1:S"+printLast});
             string[] typeNames={"Несоответствие наименования тома","Несоответствие шифра тома","Несоответствие количества страниц","Отсутствуют подписи или печати на титуле","Несоответствие контрольной суммы в ИУЛ","Отсутствуют подписи в таблице ИУЛ","Текстовые замечания в описи","Дополнительные текстовые замечания","Всего замечаний","Томов с любыми замечаниями"};
             string[] statNames={"Файлов в реестре","Проверено файлов","Проверено томов (фрагменты и ИУЛ объединены)","Проверенных файлов с замечаниями","Проверенных томов с замечаниями","Впервые проверено файлов за сутки","Впервые проверено томов за сутки"};
             foreach(bool types in new[]{true,false}){var g=new Grid();var merges=new List<string>();int width=types?22:16;string tab=types?"Стат. по типам":"Стат. по зам.";start(g,merges,types?"КОЛИЧЕСТВО ЗАМЕЧАНИЙ ПО ТИПАМ":"СТАТИСТИКА ПО ЗАМЕЧАНИЯМ",width);
@@ -277,10 +474,6 @@ namespace ReviewMerge {
             foreach(string who in people){int summary=ar++;work.Set(summary,2,who,header);if(NameHeight(who,7*16+5,true)>0)work.Heights[summary]=NameHeight(who,7*16+5,true);int[] kinds={3,7,9,5,20,2};for(int k=0;k<6;k++)set(work,summary,k+3,metric(kinds[k],asOf.ToOADate(),cutoff,who,k==2),green,true,false);
                 foreach(double serial in days.Where(d=>owners(d).Contains(who))){int r=ar++;work.Set(r,2,serial,RecreatedStyle(black,false,df));for(int k=0;k<6;k++){var v=metric(kinds[k],serial,"$B"+r,who,true);work.Set(r,k+3,serial>asOf.ToOADate()?(object)"":v.Item1,RecreatedStyle(k==2?blue:black,false,1),"IF($B"+r+">"+cutoff+",\"\","+v.Item2+")");}}group(work,summary+1,ar-1,"",false);
             }work.Set(alt+2,1,stageLabel,plain);if(ar>alt+3)wm.Add("A"+(alt+2)+":A"+(ar-1));TableEdges(work,alt+1,ar-1,8);
-            // Keep the user's free-form notes from the old report, without copying its old tables.
-            var notes=new List<string>();if(previous!=null)foreach(var cell in previous.Root.Element(N+"sheetData").Elements(N+"row").Elements(N+"c")){if(cell.Element(N+"f")!=null)continue;string text=Text(Value(cell));if(text.StartsWith("Примечание",StringComparison.OrdinalIgnoreCase)||text.StartsWith("Примечания",StringComparison.OrdinalIgnoreCase))notes.Add(text);}
-            foreach(string text in notes.Distinct()){int r=mr+1;main.Set(r,1,text,heading);mm.Add("A"+r+":S"+r);mr+=2;}
-            if(notes.Count>0)SaveReport("СВОД",main,19,new[]{Col(1,1,10),Col(2,2,28),Col(3,3,10)}.Concat(Enumerable.Range(4,16).Select(c=>Col(c,c,c%2==1?7:11))),mm,new[]{"A1:S"+mr});
             // Non-zero boxes and volumes of the first table are bold; the rules keep it so when Excel recalculates.
             string values="C6:"+MergeEngine.ExcelColumn(ww)+matrixLast;
             var boldRules=new XElement(N+"conditionalFormatting",new XAttribute("sqref",values),

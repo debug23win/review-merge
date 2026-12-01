@@ -124,14 +124,17 @@ namespace ReviewMerge {
                 var first=Xml(path).Descendants(N+"sheetData").Elements(N+"row").FirstOrDefault();
                 var headers=first==null?new string[0]:first.Elements(N+"c").Take(expected.Length).Select(e=>string.Concat(e.Descendants(N+"t").Select(t=>t.Value))).ToArray();
                 if(!headers.SequenceEqual(expected))continue;
-                int index=book.Root.Element(N+"sheets").Elements().TakeWhile(e=>e!=sheet).Count();
-                foreach(var n in book.Descendants(N+"definedName").Where(e=>e.Attribute("localSheetId")!=null).ToList()) {
-                    int local=(int)n.Attribute("localSheetId");if(local==index)n.Remove();else if(local>index)n.SetAttributeValue("localSheetId",local-1);
-                }
-                string id=(string)sheet.Attribute(R+"id");sheet.Remove();rels.Root.Elements().Where(e=>(string)e.Attribute("Id")==id).Remove();
-                types.Root.Elements().Where(e=>(string)e.Attribute("PartName")=="/"+path).Remove();entries.Remove(path);
-                entries.Remove(Path.GetDirectoryName(path).Replace('\\','/')+"/_rels/"+Path.GetFileName(path)+".rels");
+                RemoveSheet(sheet,path);
             }
+        }
+        void RemoveSheet(XElement sheet,string path) {
+            int index=book.Root.Element(N+"sheets").Elements().TakeWhile(e=>e!=sheet).Count();
+            foreach(var n in book.Descendants(N+"definedName").Where(e=>e.Attribute("localSheetId")!=null).ToList()) {
+                int local=(int)n.Attribute("localSheetId");if(local==index)n.Remove();else if(local>index)n.SetAttributeValue("localSheetId",local-1);
+            }
+            string id=(string)sheet.Attribute(R+"id");sheet.Remove();rels.Root.Elements().Where(e=>(string)e.Attribute("Id")==id).Remove();
+            types.Root.Elements().Where(e=>(string)e.Attribute("PartName")=="/"+path).Remove();entries.Remove(path);
+            entries.Remove(Path.GetDirectoryName(path).Replace('\\','/')+"/_rels/"+Path.GetFileName(path)+".rels");
         }
         static void SetCell(XElement row,XElement value) {
             var old=row.Elements(N+"c").FirstOrDefault(e=>(string)e.Attribute("r")== (string)value.Attribute("r"));
@@ -142,6 +145,10 @@ namespace ReviewMerge {
             using(var s=File.OpenRead(firstFile))using(var z=new ZipArchive(s,ZipArchiveMode.Read))foreach(var e in z.Entries){using(var m=new MemoryStream())using(var es=e.Open()){es.CopyTo(m);entries[e.FullName]=m.ToArray();}}
             book=Xml("xl/workbook.xml");rels=Xml("xl/_rels/workbook.xml.rels");types=Xml("[Content_Types].xml");
             var pr=book.Root.Element(N+"workbookPr");if(pr!=null && ((string)pr.Attribute("date1904")=="1" || (string)pr.Attribute("date1904")=="true"))throw new InvalidDataException("Первый файл использует систему дат 1904. Выберите первым файл с системой дат 1900.");
+            string tracked=SummaryTab.Tracked(book);
+            PrepareSummaryTab(mainName);
+            PrepareRemarksCarry(firstFile,mainName,tracked,asOf,progress,token);
+            if(options.KeepLegacyReport)SaveRemarkSnapshot(null);
             SetupStyles();mainColumns=result.Columns;mainPath=PathFor(mainName);var main=Xml(mainPath);string actualName=(string)book.Root.Element(N+"sheets").Elements().First(e=>PathFor((string)e.Attribute("name"))==mainPath).Attribute("name");
             string volumeHeader=XlsxReader.Normal(Value(At(main,result.HeaderRow,13))).Replace(" ","");
             if(mainColumns.HasVolumeNumber&&volumeHeader!="НОМЕРТОМА"&&volumeHeader!="№ТОМА")InsertVolumeColumn(main,actualName,result.HeaderRow,result.StartRow);
@@ -166,7 +173,7 @@ namespace ReviewMerge {
             foreach(var r in result.Rows){
                 int checked_=Text(r.Values[8])!=""?1:0;double? date=checked_==1?XlsxReader.DateSerial(r.Values[9]):null;
                 // «Примечание» (T) is a remark only when the option says so.
-                int issue=r.Values.Skip(12).Take(6).Any(Rules.IsRemarkMark) || Text(r.Values[18])!="" || options.NotesCount && Text(r.Values[19])!=""?1:0;
+                int issue=HasPdRemark(r,options.NotesCount)?1:0;
                 boxKeys.Add(Rules.BoxKeys(r.Values[10],r.Values[11]));dates.Add(date);issues.Add(issue);checkedFlags.Add(checked_);
             }
             for(int i=0;i<result.Rows.Count;i++){
@@ -183,10 +190,61 @@ namespace ReviewMerge {
             var dimension=main.Root.Element(N+"dimension");if(dimension==null){dimension=new XElement(N+"dimension");var sheetPr=main.Root.Element(N+"sheetPr");if(sheetPr!=null)sheetPr.AddAfterSelf(dimension);else main.Root.AddFirst(dimension);}dimension.SetAttributeValue("ref","A1:"+MergeEngine.ExcelColumn(maxCol)+last);
             var filter=main.Root.Element(N+"autoFilter");
             if(filter!=null){string right=Regex.Match((string)filter.Attribute("ref")??"",@":\$?([A-Z]+)").Groups[1].Value;filter.SetAttributeValue("ref","A"+result.HeaderRow+":"+MergeEngine.ExcelColumn(Math.Max(Math.Max(mainColumns.Count,resolvedColumn),Column(right)))+last);}
-            Store(mainPath,main);progress(65,"Данные проверки объединены. Статистика рассчитывается на листе «Свод»");
+            Store(mainPath,main);progress(65,"Данные проверки объединены. Статистика рассчитывается на листе «"+summaryTab+"»");
             RemoveGeneratedLogs();WriteCurrentSummary(actualName,result,asOf,rowNumbers,boxKeys,dates,issues,checkedFlags,reportFileName??output,firstFile,token);
-            if(!options.KeepLegacyReport)progress(82,"Пересозданы 4 отчётных листа: СВОД, Стат. по типам, Стат. по зам., Итоги работы.");
+            if(!options.KeepLegacyReport&&HighlightEstimates(main,result,rowNumbers,asOf.ToOADate()))Store(mainPath,main);
+            if(!options.KeepLegacyReport)progress(82,"Пересозданы 4 отчётных листа: "+summaryTab+", Стат. по типам, Стат. по зам., Итоги работы.");
             Finish(output,result,asOf,progress,token);
+        }
+        const string EstimateHighlight="N(\"ReviewMerge.EstimateRemarks\")=0";
+        bool HighlightEstimates(XDocument main,MergeResult result,List<int> rowNumbers,double cutoff) {
+            bool changed=false;
+            var formats=main.Root.Elements(N+"conditionalFormatting").ToList();
+            foreach(var format in formats) {
+                var rules=format.Elements(N+"cfRule").Where(r=>(string)r.Element(N+"formula")==EstimateHighlight).ToList();
+                if(rules.Count==0)continue;
+                rules.Remove();
+                if(!format.Elements(N+"cfRule").Any())format.Remove();
+                changed=true;
+            }
+
+            var selected=new SortedSet<int>();
+            for(int i=0;i<referenceLayout.Volumes.Count;i++) {
+                var volume=referenceLayout.Volumes[i];
+                if(!volume.Estimate||!IsRemarkedVolume(volume,cutoff))continue;
+                foreach(int file in referenceLayout.VolumeGroups[i]) {
+                    selected.Add(rowNumbers[file]);
+                    foreach(var copy in result.Rows[file].TargetDuplicates)selected.Add(copy.Row);
+                }
+            }
+            if(selected.Count==0)return changed;
+
+            var rows=selected.ToList();
+            var ranges=new List<string>();
+            for(int i=0;i<rows.Count;i++) {
+                int first=rows[i];
+                while(i+1<rows.Count&&rows[i+1]==rows[i]+1)i++;
+                ranges.Add("C"+first+(first==rows[i]?"":":C"+rows[i]));
+            }
+            // Keep each disjoint range list small and preserve the priority order of the other rules.
+            const int chunkSize=150;
+            int ruleCount=(ranges.Count+chunkSize-1)/chunkSize;
+            int priority=ruleCount;
+            foreach(var existing in main.Root.Descendants().Where(e=>e.Name.LocalName=="cfRule"&&e.Attribute("priority")!=null)
+                .OrderBy(e=>(int)e.Attribute("priority")).ToList())existing.SetAttributeValue("priority",++priority);
+            int color=RdPart("dxfs","pd-estimate-text",()=>new XElement(N+"dxf",
+                new XElement(N+"font",new XElement(N+"color",new XAttribute("rgb",Blue)))));
+            string[] following={"dataValidations","hyperlinks","printOptions","pageMargins","pageSetup","headerFooter","rowBreaks","colBreaks",
+                "customProperties","cellWatches","ignoredErrors","smartTags","drawing","legacyDrawing","legacyDrawingHF","picture","oleObjects",
+                "controls","webPublishItems","tableParts","extLst"};
+            var before=main.Root.Elements().FirstOrDefault(e=>following.Contains(e.Name.LocalName));
+            for(int i=0;i<ruleCount;i++) {
+                var rule=new XElement(N+"conditionalFormatting",new XAttribute("sqref",string.Join(" ",ranges.Skip(i*chunkSize).Take(chunkSize))),
+                    new XElement(N+"cfRule",new XAttribute("type","expression"),new XAttribute("dxfId",color),new XAttribute("priority",i+1),
+                        new XElement(N+"formula",EstimateHighlight)));
+                if(before==null)main.Root.Add(rule);else before.AddBeforeSelf(rule);
+            }
+            return true;
         }
         void WriteMainRow(XElement xmlrow,int rn,bool keep,MergedRow row,SourceRow source,Dictionary<int,int> sourceStyles) {
             object[] previous=source==null?null:source.Written??source.Values;
@@ -265,13 +323,14 @@ namespace ReviewMerge {
                 var before=book.Root.Elements().FirstOrDefault(e=>e.Name.Namespace==N&&after.Contains(e.Name.LocalName));if(before!=null)before.AddBeforeSelf(calc);else book.Root.Add(calc);
             }calc.SetAttributeValue("calcMode","auto");calc.SetAttributeValue("fullCalcOnLoad",1);calc.SetAttributeValue("forceFullCalc",null);calc.SetAttributeValue("calcId",0);
             rels.Root.Elements().Where(e=>((string)e.Attribute("Type")??"").EndsWith("/calcChain")).Remove();types.Root.Elements().Where(e=>((string)e.Attribute("PartName")??"").EndsWith("/calcChain.xml")).Remove();entries.Remove("xl/calcChain.xml");
-            int svIndex=book.Root.Element(N+"sheets").Elements().Select((e,i)=>new {e,i}).First(x=>string.Equals((string)x.e.Attribute("name"),"Свод",StringComparison.OrdinalIgnoreCase)).i;
-            var view=book.Root.Element(N+"bookViews");if(view==null){view=new XElement(N+"bookViews");book.Root.Element(N+"sheets").AddBeforeSelf(view);}if(!view.Elements().Any())view.Add(new XElement(N+"workbookView"));foreach(var workbookView in view.Elements())workbookView.SetAttributeValue("activeTab",svIndex);
+            int svIndex=SheetIndex(summaryTab);
+            var view=book.Root.Element(N+"bookViews");if(view==null){view=new XElement(N+"bookViews");book.Root.Element(N+"sheets").AddBeforeSelf(view);}if(!view.Elements().Any())view.Add(new XElement(N+"workbookView"));
+            foreach(var workbookView in view.Elements()){workbookView.SetAttributeValue("activeTab",svIndex);workbookView.SetAttributeValue("firstSheet",null);}
             foreach(var sheet in book.Root.Element(N+"sheets").Elements()) {
                 string sheetName=(string)sheet.Attribute("name"),path=PathFor(sheetName);var doc=Xml(path);
-                bool changed=false;
+                bool changed=RefreshSummaryLinks(doc);
                 foreach(var sheetView in doc.Descendants(N+"sheetView")) {
-                    string selected=string.Equals(sheetName,"Свод",StringComparison.OrdinalIgnoreCase)?"1":null;
+                    string selected=Is(sheetName,summaryTab)?"1":null;
                     if((string)sheetView.Attribute("tabSelected")!=selected){sheetView.SetAttributeValue("tabSelected",selected);changed=true;}
                 }
                 if(changed)Store(path,doc);

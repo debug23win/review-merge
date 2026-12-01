@@ -36,8 +36,12 @@ class UiTest {
         var link=Get<LinkLabel>("forgetNames");link.Text="Забыть сохранённые ответы (12)";link.Visible=true;f.PerformLayout();Pump();
         if(!Get<RadioButton>("rdMode").Checked&&!Inside(Get<CheckBox>("matchSurnames")))errors.Add("match surnames checkbox hidden "+Get<CheckBox>("matchSurnames").Bounds);
         if(!Get<CheckBox>("updateExisting").Visible||!Inside(Get<CheckBox>("updateExisting")))errors.Add("update existing checkbox is hidden or clipped");
+        var summarySheet=Get<TextBox>("summarySheetName");
+        if(!summarySheet.Visible||!Inside(summarySheet))errors.Add("summary sheet name is hidden or clipped");
         var allVolumes=Get<CheckBox>("countAllVolumes");
         if(Get<RadioButton>("rdMode").Checked?allVolumes.Visible:!allVolumes.Visible||!Inside(allVolumes))errors.Add("invalid placement of the count all volumes checkbox");
+        var carry=Get<CheckBox>("carryForwardRemarks");
+        if(Get<RadioButton>("rdMode").Checked?carry.Visible:!carry.Visible||!Inside(carry))errors.Add("invalid placement of the carry forward remarks checkbox");
         if(!Inside(link)||link.Width<link.GetPreferredSize(Size.Empty).Width-1)errors.Add("forget link "+link.Bounds);
         int n=0;foreach(var b in Get<List<Button>>("editingButtons")){n++;if(b.Visible&&!Inside(b))errors.Add("button "+n+" clipped "+b.Bounds);}
         // A window as low as the working area of 1920x1080 at 150 %: the list and the log keep about four rows and the page scrolls.
