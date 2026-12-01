@@ -37,7 +37,7 @@ class UiTest {
         if(!Get<RadioButton>("rdMode").Checked&&!Inside(Get<CheckBox>("matchSurnames")))errors.Add("match surnames checkbox hidden "+Get<CheckBox>("matchSurnames").Bounds);
         if(!Get<CheckBox>("updateExisting").Visible||!Inside(Get<CheckBox>("updateExisting")))errors.Add("update existing checkbox is hidden or clipped");
         var summarySheet=Get<TextBox>("summarySheetName");
-        if(!summarySheet.Visible||!Inside(summarySheet))errors.Add("summary sheet name is hidden or clipped");
+        if(!summarySheet.Visible||!Inside(summarySheet))errors.Add("summary sheet name is hidden or clipped "+summarySheet.Bounds+" in "+summarySheet.Parent.ClientSize);
         var allVolumes=Get<CheckBox>("countAllVolumes");
         if(Get<RadioButton>("rdMode").Checked?allVolumes.Visible:!allVolumes.Visible||!Inside(allVolumes))errors.Add("invalid placement of the count all volumes checkbox");
         var carry=Get<CheckBox>("carryForwardRemarks");

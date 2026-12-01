@@ -143,7 +143,7 @@ namespace ReviewMerge {
             var page=new TabPage("Сборка свода") {Padding=new Padding(14),BackColor=Color.White,AutoScroll=true};tabs.TabPages.Add(page);
             var content=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=10};
             content.RowStyles.Add(new RowStyle(SizeType.Absolute,38));content.RowStyles.Add(new RowStyle(SizeType.Percent,48));
-            content.RowStyles.Add(new RowStyle(SizeType.Absolute,40));content.RowStyles.Add(new RowStyle(SizeType.Absolute,116));content.RowStyles.Add(new RowStyle(SizeType.Absolute,66));
+            content.RowStyles.Add(new RowStyle(SizeType.Absolute,78));content.RowStyles.Add(new RowStyle(SizeType.Absolute,87));content.RowStyles.Add(new RowStyle(SizeType.Absolute,66));
             content.RowStyles.Add(new RowStyle(SizeType.Absolute,44));content.RowStyles.Add(new RowStyle(SizeType.Absolute,40));content.RowStyles.Add(new RowStyle(SizeType.Absolute,28));
             content.RowStyles.Add(new RowStyle(SizeType.Percent,52));content.RowStyles.Add(new RowStyle(SizeType.Absolute,31));page.Controls.Add(content);
             var buttons=new FlowLayoutPanel {Dock=DockStyle.Fill,WrapContents=false,Margin=new Padding(3,0,3,0)};
@@ -158,7 +158,8 @@ namespace ReviewMerge {
             content.Controls.Add(buttons,0,0);
             files.Dock=DockStyle.Fill;files.View=View.Details;files.FullRowSelect=true;files.MultiSelect=true;files.HideSelection=false;
             files.Columns.Add("№",38);files.Columns.Add("Файл",265);files.Columns.Add("Папка",630);content.Controls.Add(files,0,1);
-            var parameters=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=6};parameters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,120));parameters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));parameters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,125));parameters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,150));parameters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,115));parameters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,150));
+            var parameters=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=6,RowCount=2};parameters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,120));parameters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));parameters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,125));parameters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,150));parameters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,115));parameters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,150));
+            parameters.RowStyles.Add(new RowStyle(SizeType.Percent,50));parameters.RowStyles.Add(new RowStyle(SizeType.Percent,50));
             parameters.Controls.Add(new Label {Text="Основной лист:",AutoSize=true,Anchor=AnchorStyles.Left},0,0);
             sheetName.Text="Все загруженные файлы";sheetName.Dock=DockStyle.Fill;parameters.Controls.Add(sheetName,1,0);
             parameters.Controls.Add(new Label {Text="Дата свода:",AutoSize=true,Anchor=AnchorStyles.Left},2,0);
@@ -167,7 +168,7 @@ namespace ReviewMerge {
             parameters.Controls.Add(new Label {Text="Формат PDF:",AutoSize=true,Anchor=AnchorStyles.Left,Margin=new Padding(10,3,0,3)},4,0);
             paper.DropDownStyle=ComboBoxStyle.DropDownList;paper.Dock=DockStyle.Fill;paper.Items.AddRange(PdfPapers.Names);paper.SelectedIndex=(int)SavedPaper();
             paper.SelectedIndexChanged+=(s,e)=>{try{UserSettings.SetText("PdfPaper",PdfPapers.Key((PdfPaper)paper.SelectedIndex));}catch(Exception ex){Append("Не удалось сохранить настройку: "+ex.Message);}};parameters.Controls.Add(paper,5,0);content.Controls.Add(parameters,0,2);
-            var settings=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,Margin=new Padding(0)};settings.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            var settings=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Margin=new Padding(0)};settings.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             currentDate.Text="Ставить текущую дату новым проверенным томам";currentDate.AutoSize=true;currentDate.Anchor=AnchorStyles.Left;currentDate.Checked=UserSettings.GetFlag("CurrentDateForNewReviews",false);currentDate.CheckedChanged+=(s,e)=>{SaveFlag("CurrentDateForNewReviews",currentDate.Checked);UpdateRule();};
             // The volumes with remarks above «СВОД» are plain text unless framed here; on the same line as the first option.
             framedRemarks.Text="Замечания над «СВОД» в рамках";framedRemarks.AutoSize=true;framedRemarks.Margin=new Padding(24,3,0,0);framedRemarks.Checked=UserSettings.GetFlag("RemarksWithBorders",false);framedRemarks.CheckedChanged+=(s,e)=>SaveFlag("RemarksWithBorders",framedRemarks.Checked);
@@ -190,20 +191,19 @@ namespace ReviewMerge {
             countAllVolumes.CheckedChanged+=(s,e)=>SaveFlag("CountAllVolumes",countAllVolumes.Checked);
             var thirdLine=new FlowLayoutPanel{AutoSize=true,WrapContents=false,Margin=new Padding(0),Anchor=AnchorStyles.Left};
             thirdLine.Controls.Add(updateExisting);thirdLine.Controls.Add(countAllVolumes);settings.Controls.Add(thirdLine,0,2);
-            var summaryLine=new FlowLayoutPanel{AutoSize=true,WrapContents=false,Margin=new Padding(0),Anchor=AnchorStyles.Left};
-            summaryLine.Controls.Add(new Label{Text="Сводная вкладка:",AutoSize=true,Margin=new Padding(3,6,6,0)});
-            summarySheetName.Width=250;
+            parameters.Controls.Add(new Label{Text="Сводная вкладка:",AutoSize=true,Anchor=AnchorStyles.Left},0,1);
+            summarySheetName.Anchor=AnchorStyles.Left|AnchorStyles.Right;
             summarySheetName.Text=UserSettings.GetText("SummarySheetName")??SummaryTab.Archive;
             summarySheetName.TextChanged+=(s,e)=>{
                 try{UserSettings.SetText("SummarySheetName",summarySheetName.Text.Trim());}
                 catch(Exception ex){Append("Не удалось сохранить настройку: "+ex.Message);}
             };
-            summaryLine.Controls.Add(summarySheetName);
+            parameters.Controls.Add(summarySheetName,1,1);
             carryForwardRemarks.Text="Переносить итоги замечаний";
-            carryForwardRemarks.AutoSize=true;carryForwardRemarks.Margin=new Padding(24,3,0,0);
+            carryForwardRemarks.AutoSize=true;carryForwardRemarks.Anchor=AnchorStyles.Left;
             carryForwardRemarks.Checked=UserSettings.GetFlag("CarryForwardRemarks",false);
             carryForwardRemarks.CheckedChanged+=(s,e)=>SaveFlag("CarryForwardRemarks",carryForwardRemarks.Checked);
-            summaryLine.Controls.Add(carryForwardRemarks);settings.Controls.Add(summaryLine,0,3);
+            parameters.Controls.Add(carryForwardRemarks,2,1);parameters.SetColumnSpan(carryForwardRemarks,4);
             content.Controls.Add(settings,0,3);
             rule.Dock=DockStyle.Fill;rule.ForeColor=Color.FromArgb(73,91,108);UpdateRule();content.Controls.Add(rule,0,4);
             var save=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=3};save.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,120));save.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));save.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,115));
@@ -260,8 +260,8 @@ namespace ReviewMerge {
         bool switching;
         // After the scaling to the screen DPI: list columns grow with the fonts, and the window fits the working area
         // (at 150 % on a 1920×1080 screen the scaled minimum size would be taller than the screen).
-        // The fixed rows of the page (403), four files and five lines of the log (230) and the padding (28): below that the page scrolls.
-        const int PageMinimum=661;
+        // The fixed rows of the page (412), four files and five lines of the log (230) and the padding (28): below that the page scrolls.
+        const int PageMinimum=670;
         protected override void OnLoad(EventArgs e) {
             base.OnLoad(e);
             float scale=CurrentAutoScaleDimensions.Width/96f;
