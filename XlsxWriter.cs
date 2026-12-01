@@ -326,9 +326,17 @@ namespace ReviewMerge {
             int svIndex=SheetIndex(summaryTab);
             var view=book.Root.Element(N+"bookViews");if(view==null){view=new XElement(N+"bookViews");book.Root.Element(N+"sheets").AddBeforeSelf(view);}if(!view.Elements().Any())view.Add(new XElement(N+"workbookView"));
             foreach(var workbookView in view.Elements()){workbookView.SetAttributeValue("activeTab",svIndex);workbookView.SetAttributeValue("firstSheet",null);}
+            string legacyReviewers=UnusedLegacyReviewersPath();
             foreach(var sheet in book.Root.Element(N+"sheets").Elements()) {
                 string sheetName=(string)sheet.Attribute("name"),path=PathFor(sheetName);var doc=Xml(path);
                 bool changed=RefreshSummaryLinks(doc);
+                if(path==legacyReviewers) {
+                    int cached=CacheLegacyReviewersCalculations(doc);
+                    if(cached>0) {
+                        progress(89,"Архивные расчёты листа «"+sheetName+"» сохранены как значения. Ячеек: "+cached+".");
+                        changed=true;
+                    }
+                }
                 foreach(var sheetView in doc.Descendants(N+"sheetView")) {
                     string selected=Is(sheetName,summaryTab)?"1":null;
                     if((string)sheetView.Attribute("tabSelected")!=selected){sheetView.SetAttributeValue("tabSelected",selected);changed=true;}

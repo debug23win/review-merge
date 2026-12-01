@@ -578,6 +578,49 @@ def test_preserve_plan_from_renamed_reference():
         w.close()
 
 
+def test_cache_unused_legacy_reviewers():
+    for linked, lightweight in ((False, True), (True, True), (False, False)):
+        case = '%s-%s' % (linked, lightweight)
+        source = B / ('legacy-calculation-%s.xlsx' % case)
+        artificial_source(source)
+        w = load_workbook(source)
+        ref = w.create_sheet('Проверяющие')
+        ref['A1'], ref['B1'] = 'Коробов получено', 20
+        ref['A2'], ref['B2'] = 'Томов по проекту акта', 100
+        ref['A3'] = 'legacy-cache-probe'
+        ref['CR1'] = 'ReviewMerge.FirstDates.v3'
+        ref.column_dimensions.group('CR', 'DS', hidden=True)
+        ref['CR7'] = '=1+2'
+        ref['CR8'] = '=40+2'
+        ref['C4'] = '=CR7+1'
+        if linked:
+            w.create_sheet('Сводка пользователя')['A1'] = "='Проверяющие'!CR7"
+        w.save(source)
+        w.close()
+
+        cached = B / ('legacy-cached-%s.xlsx' % case)
+        with zipfile.ZipFile(source) as src, zipfile.ZipFile(cached, 'w') as dst:
+            for item in src.infolist():
+                data = src.read(item.filename)
+                if item.filename.startswith('xl/worksheets/') and b'legacy-cache-probe' in data:
+                    sheet = ET.fromstring(data)
+                    sheet.find(".//s:c[@r='CR7']/s:v", NS).text = '3'
+                    data = ET.tostring(sheet, encoding='utf-8')
+                dst.writestr(item, data)
+        output = B / ('legacy-rebuilt-%s.xlsx' % case)
+        flags = () if lightweight else ('--no-lightweight-summary',)
+        run(output, cached, AS_OF, *flags)
+        w = load_workbook(output)
+        legacy = w['Проверяющие']
+        assert legacy['CR7'].value == (3 if lightweight and not linked else '=1+2')
+        assert legacy['CR8'].value == '=40+2'
+        assert legacy['C4'].value == '=CR7+1'
+        assert (legacy['B1'].value, legacy['B2'].value) == (20, 100)
+        if linked:
+            assert w['Сводка пользователя']['A1'].value == "='Проверяющие'!CR7"
+        w.close()
+
+
 def test_total_volumes_only_in_checked_boxes():
     source, target = B / 'boxed-volume-source.xlsx', B / 'boxed-volumes.xlsx'
     artificial_source(source)
@@ -819,6 +862,7 @@ if __name__ == '__main__':
     test_summary_sheet_name()
     test_reviewer_histories_and_global_totals()
     test_preserve_plan_from_renamed_reference()
+    test_cache_unused_legacy_reviewers()
     test_total_volumes_only_in_checked_boxes()
     test_box_assignment_override_and_cancel()
     test_no_reviewers()
