@@ -46,7 +46,7 @@ jobs:
               $details = "$_" + [Environment]::NewLine + (Get-Content -LiteralPath $log -Tail 30 | Out-String)
               if ($details.Length -gt 2200) { $details = $details.Substring($details.Length - 2200) }
               $details = $details.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-              Write-Host "::error title=$test::$details"
+              Write-Host ('::error title={0}::{1}' -f $test, $details)
               exit 1
             }
           }
