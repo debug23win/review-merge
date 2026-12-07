@@ -66,7 +66,9 @@ jobs:
                 Report "$tag Defender scan" 'Defender command-line scanner unavailable.'
                 continue
               }
-              $scan = & $scanner -Scan -ScanType 3 -File $exe 2>&1
+              # The scan-only option includes paths excluded by the hosted runner.
+              # The samples are inspected without execution.
+              $scan = & $scanner -Scan -ScanType 3 -File $exe -DisableRemediation 2>&1
               $code = $LASTEXITCODE
               $details = ($scan | Out-String).Trim()
               if ($details.Length -gt 1400) { $details = $details.Substring($details.Length - 1400) }
