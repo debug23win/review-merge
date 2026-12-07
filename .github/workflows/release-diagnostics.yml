@@ -1,4 +1,4 @@
-name: Check the visible updater on Windows
+name: Check the Windows release candidate
 on:
   push:
     branches: [codex/release-2.1.10-diagnostics]
@@ -12,7 +12,32 @@ jobs:
       - uses: actions/checkout@v7
       - name: Build application
         shell: pwsh
-        run: ./build.ps1 -Version '2.1.13'
+        run: ./build.ps1 -Version '2.1.14'
+      - name: Scan candidate ZIP and executable with Defender
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          try { Update-MpSignature -ErrorAction Stop }
+          catch { Write-Host '::warning title=Defender::Signature update failed. Scanning with the installed signatures.' }
+          $status = Get-MpComputerStatus
+          Write-Host ('::notice title=Defender signatures::{0}' -f $status.AntivirusSignatureVersion)
+          $platform = Get-ChildItem -LiteralPath (Join-Path $env:ProgramData 'Microsoft\Windows Defender\Platform') -Directory -ErrorAction SilentlyContinue |
+            Sort-Object -Property LastWriteTime -Descending |
+            Select-Object -First 1
+          $scanner = if ($platform) { Join-Path $platform.FullName 'MpCmdRun.exe' } else { Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe' }
+          foreach ($file in @('dist\review-merge-windows.zip', 'Свод_проверки.exe')) {
+            $path = (Resolve-Path -LiteralPath $file).Path
+            # Scan the file even in directories excluded by the hosted runner.
+            $output = & $scanner -Scan -ScanType 3 -File $path -DisableRemediation 2>&1
+            $code = $LASTEXITCODE
+            $result = ($output | Out-String).Trim() -replace '%','%25' -replace '\r','%0D' -replace '\n','%0A'
+            if ($code -ne 0 -or $result -notmatch 'found no threats\.') {
+              Write-Host ('::error title=Defender candidate scan::{0}' -f $result)
+              throw "Defender scan needs review for $file (exit $code)."
+            }
+            Write-Host ('::notice title=Defender candidate scan::{0}' -f $result)
+          }
       - name: Check update window, installation and restart
         shell: pwsh
         run: |
