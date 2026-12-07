@@ -350,11 +350,10 @@ def artificial_source(path, empty=False):
 
 
 def assert_remarks_row(summary, last):
-    """The volumes with remarks sit above the table; the breakdown sits below the print area."""
+    """The volumes with remarks sit above the table and the print area ends at the table."""
     text = str(summary.cell(4, 4).value)
     assert str(summary.print_area).endswith(f'$S${last}') and text.startswith('="Всего"&CHAR(10)&"замечаний: "'), (last, summary.print_area, text)
-    breakdowns = [c.row for c in summary['A'] if str(c.value or '').startswith('Расшифровка замечаний по реестру')]
-    assert len(breakdowns) == 1 and breakdowns[0] > last
+    assert all(not str(c.value or '').startswith('Расшифровка замечаний по реестру') for c in summary['A'])
     assert summary.cell(5, 1).value == 'Этап' and summary.cell(8, 1).value == 'Этап 1'
 
 

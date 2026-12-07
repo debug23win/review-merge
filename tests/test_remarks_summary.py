@@ -1,4 +1,4 @@
-"""«Замечания устранены» on the main sheet and the volumes with remarks under «СВОД»; artificial data only."""
+"""«Замечания устранены» and the counters above «СВОД»; artificial data only."""
 import json, shutil, subprocess, uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -47,17 +47,12 @@ def remarks(path, framed=False, sheet='СВОД'):
     colors = [formulas.cell(row, c).font.color.rgb for c in (4, 8, 12)]
     assert colors == ['FF996600', 'FF00B050', 'FFFF0000'] and all(formulas.cell(row, c).font.b for c in (4, 8, 12)), colors
     assert all(formulas.cell(row, c).value.startswith('="') and 'COUNTIFS(' in formulas.cell(row, c).value for c in (4, 8, 12))
-    area = formulas.print_area if isinstance(formulas.print_area, str) else ','.join(formulas.print_area)
-    footer = [c.row for c in formulas['A'] if str(c.value or '').startswith('Расшифровка замечаний по реестру')]
-    assert len(footer) == 1 and int(area.split(',')[0].rsplit('$S$', 1)[1]) < footer[0], (area, footer)
-    assert all('COUNTIFS(' in formulas.cell(footer[0] + offset, 1).value for offset in (1, 2, 3))
+    removed = ('Расшифровка замечаний по реестру', 'Томов с замечаниями —',
+               'Техническая часть и прочие разделы —', 'Сметные разделы —',
+               'Прежние итоги на', 'Изменение за отчётный период —', 'Итог с переносом —',
+               'Каждый проверенный том учитывается один раз.')
+    assert all(not str(cell.value or '').startswith(removed) for cell in cached['A'])
     return [cached.cell(row, c).value for c in (4, 8, 12)]
-
-def breakdown(path):
-    sheet = load_workbook(path, data_only=True)['СВОД']
-    row = next(c.row for c in sheet['A'] if str(c.value or '').startswith('Расшифровка замечаний по реестру'))
-    return [sheet.cell(row + offset, 1).value for offset in (1, 2, 3)]
-
 
 documents = [{3: 'Том 1', 9: 'Анна', 10: datetime(2026, 10, 2), 12: 1, 13: 1},
              {2: 'Объектные и локальные сметные расчеты', 3: 'Том 2_фрагмент1', 9: 'Анна', 10: datetime(2026, 10, 2), 12: 1, 19: 'Ошибка описи'},
@@ -84,9 +79,6 @@ m.cell(r['Том 1'], 22, 1); m.cell(r['Том 2_фрагмент1'], 22, dateti
 w.save(output)
 build(output)
 assert remarks(output) == ['Всего\nзамечаний: 3', 'Устранено\nзамечаний: 2', 'Устраняется\nзамечаний: 1']
-assert breakdown(output) == ['Томов с замечаниями — 3, устранено — 2, устраняется — 1.',
-                             'Техническая часть и прочие разделы — 2, устранено — 1, устраняется — 1.',
-                             'Сметные разделы — 1, устранено — 1, устраняется — 0.']
 m = load_workbook(output)[MAIN]
 assert m.cell(r['Том 2_фрагмент1'], 22).value == datetime(2026, 10, 4) and m.cell(r['Том 2_фрагмент1'], 22).is_date, 'a date stays a date, its cell keeps its format'
 assert m.cell(r['Том 1'], 22).value == 1 and m.cell(r['Том 2_фрагмент2'], 22).value == 'нет'
@@ -179,6 +171,12 @@ s['D4']='Всего замечаний'
 s['H4']='Устранено замечаний'
 s['L4']='Устраняется замечаний'
 s['G4'],s['K4'],s['O4']=10,3,7
+# Rebuilding a previously generated archive removes its breakdown beside the user's note.
+s['A20']='Примечание: сохранить текст из книги'
+s['A21']='Расшифровка замечаний по реестру на 02.10.2026'
+s['A22']='Томов с замечаниями — 1, устранено — 0, устраняется — 1.'
+s['A23']='Итог с переносом — 10, устранено — 3, устраняется — 7.'
+s.merge_cells('A21:S21')
 w.save(carry)
 
 def carry_counts(total, resolved):
@@ -199,10 +197,8 @@ switch='--carry-forward-remarks'
 build(carry,switch,'--recalculate-history')
 carry_counts(11,3)
 w=load_workbook(carry,data_only=True)
-assert any(cell.value=='Изменение за отчётный период — 1, устранено — 0, устраняется — 1.' for cell in w[archive]['A'])
-w=load_workbook(carry)
-estimate=next(cell for cell in w[archive]['A'] if str(cell.value or '').startswith('="Сметные разделы'))
-assert estimate.font.color.rgb=='FF0070C0' and blue_names(carry)==['C8']
+assert any(cell.value=='Примечание: сохранить текст из книги' for cell in w[archive]['A'])
+assert blue_names(carry)==['C8']
 build(carry,switch,'--recalculate-history')
 carry_counts(11,3)
 assert blue_names(carry)==['C8']
@@ -240,6 +236,16 @@ w[MAIN]['M7'] = 1  # A retroactive mark must not increase the published total.
 w[MAIN]['I8'], w[MAIN]['J8'], w[MAIN]['M8'] = 'Анна', published, 1
 w.save(incoming)
 w.close()
+dated = B/'report-date.xlsx'
+shutil.copy(period,dated)
+report_date = published + timedelta(days=2)
+build(dated, incoming, switch, '--report-date-for-new', date=f'{report_date:%Y-%m-%d}')
+assert remarks(dated, sheet=archive)[0] == 'Всего\nзамечаний: 11'
+with open(dated,'rb') as stream:
+    w = load_workbook(stream, data_only=True)
+    assert (w[MAIN]['J7'].value,w[MAIN]['J8'].value)==(published,report_date)
+    assert [c.value for c in w[archive]['B'] if isinstance(c.value,datetime)]==[published,report_date]
+    w.close()
 for _ in range(2):
     build(period, incoming, switch, '--current-date-for-new', date=f'{today:%Y-%m-%d}')
     assert remarks(period, sheet=archive)[0] == 'Всего\nзамечаний: 11'

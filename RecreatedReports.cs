@@ -12,6 +12,21 @@ namespace ReviewMerge {
     internal static class SummaryTab {
         internal const string Archive = "СВОД для архива", Standard = "СВОД", Marker = "_ReviewMergeSummarySheet";
 
+        internal static HashSet<string> Reserved(string mainName) {
+            return new HashSet<string>(new[]{mainName.Trim(), "Справка по томам", "Проверяющие",
+                "Стат. по типам", "Стат. по зам.", PdfSettings.PdWork, RdEngine.RdWork, "Статистика", "Элементы",
+                "Ведомость", "Проверка актов", "История проверок", "Конфликты свода", "Проблемы данных"},
+                StringComparer.OrdinalIgnoreCase);
+        }
+
+        internal static string ExistingSource(string target, string tracked, IEnumerable<string> sheetNames) {
+            foreach (string name in new[]{target, tracked, Archive, Standard}) {
+                string found = sheetNames.FirstOrDefault(s => string.Equals(s.Trim(), name, StringComparison.OrdinalIgnoreCase));
+                if (found != null) return found;
+            }
+            return null;
+        }
+
         internal static string Resolve(string preferred, Func<string,bool> exists) {
             string name = (preferred ?? "").Trim();
             if (name == "" || string.Equals(name, Archive, StringComparison.OrdinalIgnoreCase))
@@ -50,10 +65,7 @@ namespace ReviewMerge {
         void PrepareSummaryTab(string mainName) {
             var sheets = book.Root.Element(N + "sheets").Elements(N + "sheet").ToList();
             Func<XElement,string> name = e => (string)e.Attribute("name");
-            var reserved = new HashSet<string>(new[]{mainName.Trim(), "Справка по томам", "Проверяющие",
-                "Стат. по типам", "Стат. по зам.", PdfSettings.PdWork, RdEngine.RdWork, "Статистика", "Элементы",
-                "Ведомость", "Проверка актов", "История проверок", "Конфликты свода", "Проблемы данных"},
-                StringComparer.OrdinalIgnoreCase);
+            var reserved = SummaryTab.Reserved(mainName);
             summaryTab = SummaryTab.Resolve(options.SummarySheetName, n => PathFor(n) != null);
             if (reserved.Contains(summaryTab))
                 throw new InputError("Имя «" + summaryTab + "» занято основным или служебным листом. Задайте другое имя сводной вкладки.");
@@ -62,10 +74,8 @@ namespace ReviewMerge {
             var oldReports = sheets.Where(e => !reserved.Contains(name(e).Trim()) &&
                 (Is(name(e).Trim(),SummaryTab.Standard) || Is(name(e).Trim(),SummaryTab.Archive) ||
                  Is(name(e).Trim(),tracked))).ToList();
-            var target = sheets.FirstOrDefault(e => Is(name(e).Trim(),summaryTab)) ??
-                oldReports.FirstOrDefault(e => Is(name(e).Trim(),tracked)) ??
-                oldReports.FirstOrDefault(e => Is(name(e).Trim(),SummaryTab.Archive)) ??
-                oldReports.FirstOrDefault();
+            string source = SummaryTab.ExistingSource(summaryTab,tracked,sheets.Select(name).Where(n=>!reserved.Contains(n.Trim())).ToList());
+            var target = sheets.FirstOrDefault(e => name(e)==source);
             if (target != null) {
                 previousSummaryName=name(target).Trim();
                 ReadSummaryNotes(Xml(PathFor(name(target))));
@@ -125,47 +135,6 @@ namespace ReviewMerge {
             return offset==0?formula:formula+(offset>0?"+":"")+offset.ToString(Inv);
         }
 
-        void WriteRemarksBreakdown(Grid grid,List<string> merges,ref int row,DateTime asOf,List<VolumeRecord> remarked,
-            string criteria,string resolvedCriterion,string estimateRange,int heading,int body,int estimateStyle,
-            RemarkTotals reported,string reportedTotal,string reportedResolved) {
-            int closed = remarked.Count(v=>v.Resolved==1);
-            int estimates = remarked.Count(v=>v.Estimate);
-            int closedEstimates = remarked.Count(v=>v.Estimate&&v.Resolved==1);
-            string estimateCriterion = ","+estimateRange+",1";
-            string all = "COUNTIFS("+criteria+")", done = "COUNTIFS("+criteria+resolvedCriterion+")";
-            string estimateAll = "COUNTIFS("+criteria+estimateCriterion+")";
-            string estimateDone = "COUNTIFS("+criteria+estimateCriterion+resolvedCriterion+")";
-
-            int next = row+1;
-            Action<string,int,string> add = (text,style,formula)=>{
-                grid.Set(next,1,text,style,formula);
-                merges.Add("A"+next+":S"+next);
-                next++;
-            };
-            add("Расшифровка замечаний по реестру на "+asOf.ToString("dd.MM.yyyy",Inv),heading,null);
-            Action<string,RemarkTotals,string,string,int> line = (label,totals,countFormula,resolvedFormula,style)=>{
-                string start=label+" — ", mid=", устранено — ", end=", устраняется — ";
-                string text=start+totals.Total+mid+totals.Resolved+end+totals.Open+".";
-                string formula=countFormula==null?null:Literal(start)+"&("+countFormula+")&"+Literal(mid)+"&("+resolvedFormula+")&"+
-                    Literal(end)+"&("+countFormula+"-("+resolvedFormula+"))&"+Literal(".");
-                add(text,style,formula);
-            };
-            var actual=new RemarkTotals(remarked.Count,closed);
-            var estimate=new RemarkTotals(estimates,closedEstimates);
-            line("Томов с замечаниями",actual,all,done,body);
-            line("Техническая часть и прочие разделы",actual.Minus(estimate),all+"-"+estimateAll,done+"-"+estimateDone,body);
-            line("Сметные разделы",estimate,estimateAll,estimateDone,estimateStyle);
-            if(previousRemarks!=null) {
-                var previous=previousRemarks.Reported;
-                line("Прежние итоги на "+previousRemarks.Date.ToString("dd.MM.yyyy",Inv),previous,null,null,body);
-                line("Изменение за отчётный период",reported.Minus(previous),RemarkOffset(reportedTotal,-previous.Total),
-                    RemarkOffset(reportedResolved,-previous.Resolved),body);
-                line("Итог с переносом",reported,reportedTotal,reportedResolved,body);
-            }
-            add("Каждый проверенный том учитывается один раз. Сметные разделы определяются по графе «Наименование раздела» в реестре.",body,null);
-            row=next;
-        }
-
         void ReadSummaryNotes(XDocument previous) {
             var data = previous.Root.Element(N + "sheetData");
             if (data == null) return;
@@ -182,7 +151,8 @@ namespace ReviewMerge {
                         if (filled.Count != 1 || Column((string)filled[0].Attribute("r")) != col ||
                             filled[0].Element(N + "f") != null) break;
                         string continuation = Value(filled[0]) as string;
-                        if (continuation == null || IsSummaryNote(continuation)) break;
+                        if (continuation == null || IsSummaryNote(continuation) ||
+                            continuation.StartsWith("Расшифровка замечаний по реестру на ",StringComparison.OrdinalIgnoreCase)) break;
                         lines.Add(rows[j]);
                     }
                     var texts=lines.Select(row=>Text(Value(ReportCell(row,col)))).ToArray();
@@ -257,7 +227,7 @@ namespace ReviewMerge {
             merges.Add("A3:S3");
         }
 
-        void WritePdSummaryFooter(Grid grid,ref int row,XDocument previous,List<Tuple<string,double,string>> reviewers,
+        void WritePdSummaryFooter(Grid grid,int row,XDocument previous,List<Tuple<string,double,string>> reviewers,
             int label,int entry) {
             foreach(var block in summaryNotes) {
                 row++;
@@ -298,7 +268,7 @@ namespace ReviewMerge {
             }
             int last=row++-1;
             grid.Set(row,3,reviewers.Sum(x=>x.Item2),label,"SUM(C"+first+":C"+last+")");
-            grid.Heights[row++]=15;
+            grid.Heights[row]=15;
         }
         int? SingleStage(IEnumerable<object> values) {
             var stages = values.SelectMany(Rules.StageNumbers).Distinct().Take(2).ToList();
@@ -539,10 +509,9 @@ namespace ReviewMerge {
                 .Select(grouped=>Tuple.Create(grouped.OrderByDescending(Rules.Fullness).First(),(double)grouped.Count(),
                     metric(2,reportDay,cutoff,grouped.Key,false).Item2))
                 .OrderByDescending(x=>x.Item2).ThenBy(x=>x.Item1,StringComparer.CurrentCulture).ToList();
-            WritePdSummaryFooter(main,ref mr,previous,reviewers,RecreatedStyle(black,true,size:11,table:false),
+            WritePdSummaryFooter(main,mr,previous,reviewers,RecreatedStyle(black,true,size:11,table:false),
                 RecreatedStyle(black,false,size:11,table:false));
-            {var remarked=l.Volumes.Where(v=>IsRemarkedVolume(v,reportDay)).ToList();
-                var snapshot=CountRemarkSnapshot(result,l.VolumeGroups,asOf,resolvedColumn>0);
+            {var snapshot=CountRemarkSnapshot(result,l.VolumeGroups,asOf,resolvedColumn>0);
                 var actual=snapshot.Actual(options.NotesCount);
                 string criteria=vd+",\">0\","+vd+",\"<=\"&"+cutoff+","+isv+",1,"+vi+",1",resolvedCriterion=","+range(50,vl)+",1";
                 string all="COUNTIFS("+criteria+")",done="COUNTIFS("+criteria+resolvedCriterion+")";
@@ -556,7 +525,8 @@ namespace ReviewMerge {
                     int alreadyReported=sameDay?previousRemarks.Today(options.NotesCount).GetValueOrDefault():0;
                     int totalOffset=previousRemarks.Reported.Total-alreadyReported;
                     int resolvedOffset=previousRemarks.Reported.Resolved-previousRemarks.Actual(options.NotesCount).Resolved;
-                    snapshot.Reported=new RemarkTotals(remarked.Count(v=>v.Date.Value>startDay)+totalOffset,actual.Resolved+resolvedOffset);
+                    int periodTotal=l.Volumes.Count(v=>IsRemarkedVolume(v,reportDay)&&v.Date.Value>startDay);
+                    snapshot.Reported=new RemarkTotals(periodTotal+totalOffset,actual.Resolved+resolvedOffset);
                     all=RemarkOffset("COUNTIFS("+criteria+","+vd+",\">"+startDay.ToString(Inv)+"\")",totalOffset);
                     done=RemarkOffset(done,resolvedOffset);
                     carriedRemarkTotal=Tuple.Create((double)snapshot.Reported.Total,all);
@@ -572,8 +542,6 @@ namespace ReviewMerge {
                     string[] parts=b.Item2.Split('\n');
                     for(int c=b.Item1;c<b.Item1+4;c++)main.Set(line,c,null,st);main.Set(line,b.Item1,b.Item2+b.Item4.ToString(Inv),st,Literal(parts[0])+"&CHAR(10)&"+Literal(parts[1])+"&("+b.Item5+")");mm.Add(MergeEngine.ExcelColumn(b.Item1)+line+":"+MergeEngine.ExcelColumn(b.Item1+3)+line);}
                 main.Heights[line]=34;
-                WriteRemarksBreakdown(main,mm,ref mr,asOf,remarked,criteria,resolvedCriterion,range(EstimateVolume,vl),heading,
-                    RecreatedStyle(black,false,table:false),RecreatedStyle(blue,false,table:false),snapshot.Reported,all,done);
             }
             SaveReport(summaryTab,main,19,new[]{Col(1,1,10),Col(2,2,28),Col(3,3,10)}.Concat(Enumerable.Range(4,16).Select(c=>Col(c,c,c%2==1?7:11))),mm,new[]{"A1:S"+printLast});
             string[] typeNames={"Несоответствие наименования тома","Несоответствие шифра тома","Несоответствие количества страниц","Отсутствуют подписи или печати на титуле","Несоответствие контрольной суммы в ИУЛ","Отсутствуют подписи в таблице ИУЛ","Текстовые замечания в описи","Дополнительные текстовые замечания","Всего замечаний","Томов с любыми замечаниями"};

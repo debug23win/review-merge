@@ -16,8 +16,6 @@ namespace ReviewMerge {
             public int Open { get { return Total - Resolved; } }
             public bool Valid { get { return Resolved >= 0 && Resolved <= Total; } }
             public RemarkTotals(int total,int resolved) { Total=total;Resolved=resolved; }
-            public RemarkTotals Plus(RemarkTotals other) { return new RemarkTotals(Total+other.Total,Resolved+other.Resolved); }
-            public RemarkTotals Minus(RemarkTotals other) { return new RemarkTotals(Total-other.Total,Resolved-other.Resolved); }
         }
 
         sealed class RemarksSnapshot {

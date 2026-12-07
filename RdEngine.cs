@@ -416,7 +416,8 @@ namespace ReviewMerge {
                 if (toOne) result.ConvertedMarks.Add("«" + shown + "» → 1 (ячеек: " + cells.Count + ")");
             }
             book.Ved = ReadVed(sources[0], options.RdBase, result);
-            foreach (var set in book.Sets) { Check(token); MergeSet(set, book.Layout, book.Ved, options, result, importDate); }
+            DateTime reviewDate = options.NewReviewDate ?? importDate;
+            foreach (var set in book.Sets) { Check(token); MergeSet(set, book.Layout, book.Ved, options, result, reviewDate); }
             Place(book);
             book.Acts = ReadActs(sources[0]);
             Evaluate(book, asOf);
@@ -631,8 +632,12 @@ namespace ReviewMerge {
             var sources = new List<string> { output };
             foreach (string f in files.Select(Path.GetFullPath)) if (!sources.Any(s => string.Equals(s, f, StringComparison.OrdinalIgnoreCase))) sources.Add(f);
             var result = new MergeResult { Files = sources.Count - 1 };
-            var book = Collect(sources, mainName, asOf, progress, token, options, result, DateTime.Today);
-            if (options.CurrentDateForNewReviews) progress(42, "Текущая дата назначена новым проверкам: " + result.DatesAssignedToday + ".");
+            DateTime today = DateTime.Today;
+            var book = Collect(sources, mainName, asOf, progress, token, options, result, today);
+            if (options.CurrentDateForNewReviews) {
+                DateTime reviewDate = options.NewReviewDate ?? today;
+                progress(42, "Дата " + reviewDate.ToString("dd.MM.yyyy",Inv) + " назначена новым проверкам. Количество — " + result.DatesAssignedToday + ".");
+            }
             if (result.ExpertDates > 0) progress(43, "Проверкам ТЭ без даты подставлена дата письма ТЭ из «Ведомости»: " + result.ExpertDates + ".");
             var import = book.Ved.Import;
             if (import != null) progress(44, "«Ведомость» обновлена из базы «" + Path.GetFileName(import.File) + "»: комплектов " + book.Ved.Sets + ", элементов " + book.Ved.Elements + (import.Added + import.Removed > 0 ? "; новых шифров " + import.Added + ", исключено " + import.Removed : "; состав шифров не изменился") + ".");

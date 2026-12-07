@@ -60,6 +60,7 @@ namespace ReviewMerge {
     }
     public sealed class MergeOptions {
         public bool CurrentDateForNewReviews, MatchSurnames, UpdateExistingReviews;
+        public DateTime? NewReviewDate;
         public bool CountAllVolumes;
         public bool CarryForwardRemarks;
         public bool LightweightSummary=true;
@@ -376,7 +377,7 @@ namespace ReviewMerge {
                 if(currentDateForNewReviews&&Txt(merged.Values[8])!=""){
                     double? saved=existingTarget&&merged.TargetRow!=null&&Txt(merged.TargetRow.Values[8])!=""?XlsxReader.DateSerial(merged.TargetRow.Values[9]):null;
                     if(saved.HasValue) { if(!updatedFields.Contains(9))merged.Values[9]=saved.Value; }
-                    else {merged.Values[9]=(importDate??DateTime.Today).Date.ToOADate();updatedFields.Remove(9);result.DatesAssignedToday++;}
+                    else {merged.Values[9]=(importDate??options.NewReviewDate??DateTime.Today).Date.ToOADate();updatedFields.Remove(9);result.DatesAssignedToday++;}
                 }
                 // A difference already taken into the consolidated book is not reported again on the next build.
                 var target = existingTarget ? merged.TargetRow : null;
@@ -460,8 +461,10 @@ namespace ReviewMerge {
             }
             var sources=new List<string>();if(exists)sources.Add(output);
             foreach(string f in files.Select(Path.GetFullPath))if(!sources.Any(s=>string.Equals(s,f,StringComparison.OrdinalIgnoreCase)))sources.Add(f);
-            var result=Collect(sources,mainName,asOf,progress,token,options,exists,DateTime.Today);result.Files=files.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).Count();
-            if(options.CurrentDateForNewReviews&&!options.RecalculateHistory)progress(42,"Текущая дата назначена новым проверенным записям: "+result.DatesAssignedToday+".");
+            DateTime reviewDate=options.NewReviewDate??DateTime.Today;
+            var result=Collect(sources,mainName,asOf,progress,token,options,exists,reviewDate);result.Files=files.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            if(options.CurrentDateForNewReviews&&!options.RecalculateHistory)
+                progress(42,"Дата "+reviewDate.ToString("dd.MM.yyyy",Inv)+" назначена новым проверенным записям. Количество — "+result.DatesAssignedToday+".");
             if(result.FilledBoxes.Count>0)progress(43,"Заполнены без замечаний остальные строки: "+result.FilledRows+" в "+result.FilledBoxes.Count+" коробах.");
             if(result.IncompleteBoxes.Count>0)progress(43,"Коробов, проверенных не полностью: "+result.IncompleteBoxes.Count+". Их неотмеченные тома не входят в статистику.");
             string parent=Path.GetDirectoryName(output);Directory.CreateDirectory(parent);

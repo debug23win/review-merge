@@ -29,9 +29,10 @@ namespace ReviewMerge {
                 }
                 if (args.Length > 0 && args[0] == "--batch") {
                     // Options of the batch mode answer every question with "yes": --match-surnames merges people with one surname, --fill-incomplete fills the remaining rows of partly checked boxes.
-                    const string noLightweightSummary="--no-lightweight-summary";
-                    string[] switches={"--current-date-for-new","--match-surnames","--fill-incomplete","--convert-marks","--keep-legacy-columns","--keep-legacy-report","--remarks-with-borders","--remarks-without-borders","--recalculate-history","--rd","--notes-as-remarks","--notes-not-remarks","--update-existing-reviews","--count-all-volumes","--carry-forward-remarks",noLightweightSummary};
-                    var options=new MergeOptions{CurrentDateForNewReviews=args.Contains(switches[0]),MatchSurnames=args.Contains(switches[1]),KeepLegacyColumns=args.Contains(switches[4]),KeepLegacyReport=args.Contains(switches[5]),RemarksWithBorders=args.Contains(switches[6]),RecalculateHistory=args.Contains(switches[8]),Rd=args.Contains(switches[9]),UpdateExistingReviews=args.Contains(switches[12]),CountAllVolumes=args.Contains(switches[13])};
+                    const string noLightweightSummary="--no-lightweight-summary", reportDateForNew="--report-date-for-new";
+                    bool useReportDate=args.Contains(reportDateForNew);
+                    string[] switches={"--current-date-for-new","--match-surnames","--fill-incomplete","--convert-marks","--keep-legacy-columns","--keep-legacy-report","--remarks-with-borders","--remarks-without-borders","--recalculate-history","--rd","--notes-as-remarks","--notes-not-remarks","--update-existing-reviews","--count-all-volumes","--carry-forward-remarks",noLightweightSummary,reportDateForNew};
+                    var options=new MergeOptions{CurrentDateForNewReviews=useReportDate||args.Contains(switches[0]),MatchSurnames=args.Contains(switches[1]),KeepLegacyColumns=args.Contains(switches[4]),KeepLegacyReport=args.Contains(switches[5]),RemarksWithBorders=args.Contains(switches[6]),RecalculateHistory=args.Contains(switches[8]),Rd=args.Contains(switches[9]),UpdateExistingReviews=args.Contains(switches[12]),CountAllVolumes=args.Contains(switches[13])};
                     // «Примечание» as a remark: PD yes and RD no unless a switch says otherwise; --rd-base=файл.xlsx updates «Ведомость» from «База» (empty: no base).
                     if(args.Contains(switches[10]))options.NotesAsRemarks=true;if(args.Contains(switches[11]))options.NotesAsRemarks=false;
                     string baseSwitch=args.FirstOrDefault(a=>a.StartsWith("--rd-base=",StringComparison.Ordinal));if(baseSwitch!=null){string value=MainForm.CleanPath(baseSwitch.Substring(10));options.RdBase=value==""||!options.Rd?null:InputFile(value,"базы элементов");args=args.Where(a=>a!=baseSwitch).ToArray();}
@@ -44,8 +45,9 @@ namespace ReviewMerge {
                     options.Pdf=PdfSwitches(ref args);
                     args=args.Where(a=>!switches.Contains(a)).ToArray();
                     // Working documentation (--rd) may be built from the consolidated book alone: the reports are calculated again.
-                    if (args.Length < (options.Rd ? 4 : 5)) throw new ArgumentException("--batch результат.xlsx yyyy-MM-dd основной-лист файл1.xlsx [файл2.xlsx ...] [--rd] [--rd-base=база.xlsx] [--summary-sheet=имя] [--notes-as-remarks|--notes-not-remarks] [--current-date-for-new] [--match-surnames] [--fill-incomplete] [--convert-marks] [--remarks-with-borders] [--recalculate-history] [--summary-title=текст] [--update-existing-reviews] [--count-all-volumes] [--carry-forward-remarks] [--no-lightweight-summary] [--pdf-paper=A4|A4-landscape|A3|A3-landscape] [--pdf-combined] [--pdf-name=…] [--pdf-name-summary=…] [--pdf-name-work=…]");
+                    if (args.Length < (options.Rd ? 4 : 5)) throw new ArgumentException("--batch результат.xlsx yyyy-MM-dd основной-лист файл1.xlsx [файл2.xlsx ...] [--rd] [--rd-base=база.xlsx] [--summary-sheet=имя] [--notes-as-remarks|--notes-not-remarks] [--current-date-for-new|--report-date-for-new] [--match-surnames] [--fill-incomplete] [--convert-marks] [--remarks-with-borders] [--recalculate-history] [--summary-title=текст] [--update-existing-reviews] [--count-all-volumes] [--carry-forward-remarks] [--no-lightweight-summary] [--pdf-paper=A4|A4-landscape|A3|A3-landscape] [--pdf-combined] [--pdf-name=…] [--pdf-name-summary=…] [--pdf-name-work=…]");
                     DateTime date = InputDate(args[2]);
+                    if(useReportDate)options.NewReviewDate=date;
                     var sources = args.Skip(4).Select(a => InputFile(a, "проверяющего")).ToList();
                     var logs = new List<string>();
                     var result = MergeEngine.Run(sources, args[1], args[3], date, (n,s) => logs.Add(n+"%: "+s), CancellationToken.None, options);
@@ -272,10 +274,27 @@ namespace ReviewMerge {
             if(log.Text==""||log.Text==PdIntro||log.Text==RdIntro)log.Text=rd?RdIntro:PdIntro;
             ShowPdfNames();UpdateRule();
         }
+        static string SummaryTitleSetting(string path) {
+            return File.Exists(path)?"SummaryTitle:"+Path.GetFullPath(path).ToUpperInvariant():"SummaryTitle";
+        }
+        string WorkbookTitle(string path,string setting) {
+            string edited=UserSettings.GetText(setting);
+            if(edited!=null)return edited;
+            if(File.Exists(path)) {
+                try {
+                    string title=XlsxReader.ReadSummaryTitle(path,summarySheetName.Text,sheetName.Text);
+                    if(title!=null)return title;
+                } catch(Exception ex) {Append("Не удалось прочитать заголовок свода: "+ex.Message);}
+            }
+            return UserSettings.GetText("SummaryTitle");
+        }
         void ShowBuildSettings() {
-            using(var dialog=new BuildSettingsDialog(rdMode.Checked)) {
+            bool rd=rdMode.Checked;
+            string path=CleanPath(output.Text);
+            string titleSetting=rd?null:SummaryTitleSetting(path);
+            using(var dialog=new BuildSettingsDialog(rd,rd?null:WorkbookTitle(path,titleSetting))) {
                 if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-                try{dialog.Save();}
+                try{dialog.Save(titleSetting);}
                 catch(Exception ex){Append("Не удалось сохранить настройки: "+ex.Message);}
                 UpdateRule();
             }
@@ -324,14 +343,27 @@ namespace ReviewMerge {
             if(history&&MessageBox.Show(this,rd?"Пересчитать сводную вкладку, «Итоги проверки», «Статистику» и «Элементы» по данным сводной книги РД?\n\nФайлы проверяющих из списка не загружаются. Перед записью создаётся резервная копия.":"Пересчитать сводную вкладку, статистику и «Итоги работы» по данным сводного документа?\n\nФайлы проверяющих из списка не загружаются. Перед записью создаётся резервная копия.",Text,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
             var selected=history?new List<string>():paths.ToList();string main=sheetName.Text.Trim();DateTime date=asOf.Value.Date;
             var options=new MergeOptions{CurrentDateForNewReviews=UserSettings.GetFlag("CurrentDateForNewReviews",false),UpdateExistingReviews=UserSettings.GetFlag("UpdateExistingReviews",false),MatchSurnames=!rd&&UserSettings.GetFlag("MatchSurnames",true),CountAllVolumes=!rd&&UserSettings.GetFlag("CountAllVolumes",false),SamePerson=AskSamePerson,SavedSamePerson=(raw,known)=>UserSettings.GetAnswer("SamePerson",UserSettings.PairKey(raw,known)),FillIncomplete=AskFillIncomplete,ChooseBoxReviewer=AskBoxReviewer,ConvertMark=(mark,count)=>AskConvertMark(mark,count,rd),Pdf=new PdfSettings{Paper=(PdfPaper)paper.SelectedIndex,Combined=pdfMode.SelectedIndex==1,SummaryName=summaryName.Text,WorkName=workName.Text,CombinedName=combinedName.Text,WorkSheet=rd?RdEngine.RdWork:PdfSettings.PdWork},RemarksWithBorders=!rd&&UserSettings.GetFlag("RemarksWithBorders",false),RecalculateHistory=history,Rd=rd,NotesAsRemarks=UserSettings.GetFlag(rd?"RdNotesAsRemarks":"NotesAsRemarks",!rd),RdBase=rdBase};
+            if(options.CurrentDateForNewReviews&&(!history||rd)) {
+                DateTime today=DateTime.Today;
+                using(var dialog=new NewReviewDateDialog(today,date)) {
+                    DialogResult choice=dialog.ShowDialog(this);
+                    if(choice!=DialogResult.Yes&&choice!=DialogResult.No)return;
+                    options.NewReviewDate=choice==DialogResult.Yes?today:date;
+                }
+            }
             options.SummarySheetName=summarySheetName.Text;
             options.CarryForwardRemarks=!rd&&UserSettings.GetFlag("CarryForwardRemarks",false);
             options.LightweightSummary=UserSettings.GetFlag("LightweightSummary",true);
-            options.SummaryTitle=rd?null:UserSettings.GetText("SummaryTitle");
+            string titleSetting=rd?null:SummaryTitleSetting(destination);
+            options.SummaryTitle=rd?null:WorkbookTitle(destination,titleSetting);
             cancellation=new CancellationTokenSource();Busy(true);progress.Value=0;conflicts.DataSource=null;Append(history?(rd?"Пересчёт отчётов по сводной книге РД.":"Пересчёт статистики всех дней по сводному документу."):"Начата сборка "+selected.Count+" файлов"+(rd?" (РД).":"."));
             var worker=new Thread(()=> {
                 try {
                     var result=MergeEngine.Run(selected,destination,main,date,(n,s)=>Ui(()=>{progress.Value=n;Append(s);}),cancellation.Token,options);
+                    if(titleSetting!=null) {
+                        try{UserSettings.ClearText(titleSetting,options.SummaryTitle);}
+                        catch(Exception ex){Ui(()=>Append("Не удалось сохранить настройки заголовка: "+ex.Message));}
+                    }
                     Ui(()=>{lastOutput=result.Output;conflicts.DataSource=result.Conflicts;totals.Text=result.Rd?"Комплектов: "+result.Documents+"   Проверено: "+result.Reviewed+"   Элементов: "+result.Elements+", проверено: "+result.Boxes+"   Конфликтов: "+result.Conflicts.Count+"   Проблем данных: "+result.Problems.Count
                             :"Документов: "+result.Documents+"   Проверено: "+result.Reviewed+"   Коробов проверено не полностью: "+result.IncompleteBoxes.Count+"   Конфликтов: "+result.Conflicts.Count+"   Проблем данных: "+result.Problems.Count;
                         Append("Дополнен сводный документ: "+result.Output);foreach(string pdf in result.Pdfs)Append("Создан PDF: "+pdf);foreach(var merge in result.VolumeMerges)Append("Один том по номеру тома "+merge);foreach(var merge in result.PeopleMerges)Append("Один проверяющий: "+merge);foreach(var mark in result.ConvertedMarks)Append("Отметка переведена в 1: "+mark);
@@ -384,7 +416,7 @@ namespace ReviewMerge {
             }));
             return chosen;
         }
-        void UpdateRule(){rule.Text="Правило: сохранять все отметки «1» и все разные тексты замечаний"+(rdMode.Checked?"; комплект — шифр РД и «Изм.».\n":".\n")+(UserSettings.GetFlag("UpdateExistingReviews",false)?"Заполненные поля проверки обновляются из выбранных файлов.":UserSettings.GetFlag("CurrentDateForNewReviews",false)?"Новые проверки — с текущей датой; даты уже внесённых проверок сохраняются.":"Заполненные поля проверки сохраняются.")+"\nДанные дописываются в выбранный сводный документ. Статистика — на вкладке «"+(rdMode.Checked?"СВОД":"Свод")+"».";}
+        void UpdateRule(){rule.Text="Правило: сохранять все отметки «1» и все разные тексты замечаний"+(rdMode.Checked?"; комплект — шифр РД и «Изм.».\n":".\n")+(UserSettings.GetFlag("UpdateExistingReviews",false)?"Заполненные поля проверки обновляются из выбранных файлов.":UserSettings.GetFlag("CurrentDateForNewReviews",false)?"Для новых проверок выберите дату при сборке. Даты уже внесённых проверок сохраняются.":"Заполненные поля проверки сохраняются.")+"\nДанные дописываются в выбранный сводный документ. Статистика — на вкладке «"+(rdMode.Checked?"СВОД":"Свод")+"».";}
         void CancelBuild() {if(cancellation!=null) {cancellation.Cancel();cancel.Enabled=false;Append("Запрошена отмена.");}}
     }
     sealed class BoxAssignmentDialog : Form {
@@ -435,13 +467,39 @@ namespace ReviewMerge {
         }
         public IList<IncompleteBox> Selected { get { return list.CheckedItems.Cast<IncompleteBox>().ToList(); } }
     }
+    sealed class NewReviewDateDialog : Form {
+        public NewReviewDateDialog(DateTime today,DateTime reportDate) {
+            Text="Дата новых проверок";
+            Font=new Font("Segoe UI",10);
+            AutoScaleDimensions=new SizeF(96,96);
+            AutoScaleMode=AutoScaleMode.Dpi;
+            ClientSize=new Size(360,150);
+            FormBorderStyle=FormBorderStyle.FixedDialog;
+            StartPosition=FormStartPosition.CenterParent;
+            ShowInTaskbar=false;MinimizeBox=false;MaximizeBox=false;
+
+            var choices=new TableLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(12),ColumnCount=1,RowCount=3};
+            for(int i=0;i<3;i++)choices.RowStyles.Add(new RowStyle(SizeType.Percent,100f/3));
+            var current=new Button {Text="Сегодняшняя дата — "+today.ToString("dd.MM.yyyy"),Dock=DockStyle.Fill,DialogResult=DialogResult.Yes};
+            var report=new Button {Text="Дата свода — "+reportDate.ToString("dd.MM.yyyy"),Dock=DockStyle.Fill,DialogResult=DialogResult.No};
+            var cancel=new Button {Text="Отмена",AutoSize=true,Anchor=AnchorStyles.Right,DialogResult=DialogResult.Cancel};
+            choices.Controls.Add(current,0,0);
+            choices.Controls.Add(report,0,1);
+            choices.Controls.Add(cancel,0,2);
+            Controls.Add(choices);
+            AcceptButton=report;
+            CancelButton=cancel;
+        }
+    }
+
     sealed class BuildSettingsDialog : Form {
         readonly Dictionary<string,CheckBox> flags=new Dictionary<string,CheckBox>();
         readonly TextBox summaryTitle=new TextBox();
         readonly ToolTip hints=new ToolTip();
         readonly bool rd;
+        readonly string initialTitle;
 
-        public BuildSettingsDialog(bool rd) {
+        public BuildSettingsDialog(bool rd,string title) {
             this.rd=rd;
             Text="Настройки сборки";Font=new Font("Segoe UI",10);
             AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
@@ -458,7 +516,7 @@ namespace ReviewMerge {
             scroll.Controls.Add(list);
             layout.Controls.Add(scroll,0,0);
             AddFlag(list,"CurrentDateForNewReviews",rd?"Ставить текущую дату новым проверенным комплектам":"Ставить текущую дату новым проверенным томам",
-                false,"В обычной сборке программа добавляет строку только на дату свода.");
+                false,"Перед сборкой предлагает выбрать сегодняшнюю дату или дату свода для новых проверок.");
             AddFlag(list,rd?"RdNotesAsRemarks":"NotesAsRemarks","Считать «Примечание» замечанием",!rd,
                 "При включённом флажке текст в столбце «Примечание» входит в статистику замечаний.");
             AddFlag(list,"UpdateExistingReviews","Обновлять ранее заполненные поля",false,
@@ -477,10 +535,10 @@ namespace ReviewMerge {
                 list.Controls.Add(new Label {Text="Заголовок свода",AutoSize=true,Margin=new Padding(3,10,3,0)});
                 summaryTitle.Multiline=true;summaryTitle.AcceptsReturn=true;summaryTitle.ScrollBars=ScrollBars.Vertical;
                 summaryTitle.Height=87;summaryTitle.Dock=DockStyle.Top;
-                summaryTitle.Text=UserSettings.GetText("SummaryTitle")??"";
-                hints.SetToolTip(summaryTitle,"Пустое поле берёт заголовок из сводной вкладки книги. Для переноса строки нажмите Enter.");
+                summaryTitle.Text=(title??"").Replace("\r\n","\n").Replace('\r','\n').Replace("\n",Environment.NewLine);
+                initialTitle=summaryTitle.Text.Trim();
+                hints.SetToolTip(summaryTitle,"Заголовок из выбранной сводной книги. Для переноса строки нажмите Enter.");
                 list.Controls.Add(summaryTitle);
-                list.Controls.Add(new Label {Text="Пустое поле берёт заголовок из книги.",AutoSize=true});
             }
 
             var buttons=new FlowLayoutPanel {Dock=DockStyle.Fill,AutoSize=true,FlowDirection=FlowDirection.RightToLeft,Padding=new Padding(0,7,0,0)};
@@ -505,9 +563,12 @@ namespace ReviewMerge {
             Size=new Size(Math.Min(Width,area.Width),Math.Min(Height,area.Height));
         }
 
-        public void Save() {
+        public void Save(string titleSetting) {
             var values=flags.ToDictionary(item=>item.Key,item=>(object)item.Value.Checked);
-            if(!rd)values["SummaryTitle"]=summaryTitle.Text.Trim();
+            if(!rd&&summaryTitle.Text.Trim()!=initialTitle) {
+                string text=summaryTitle.Text.Trim();
+                values[titleSetting]=text==""?null:text;
+            }
             UserSettings.SetValues(values);
         }
 
@@ -523,7 +584,22 @@ namespace ReviewMerge {
         static void Save(Dictionary<string,object> values){Directory.CreateDirectory(Path.GetDirectoryName(PathName));File.WriteAllText(PathName,new JavaScriptSerializer().Serialize(values),new UTF8Encoding(false));}
         public static bool GetFlag(string name,bool fallback){object value;return Load().TryGetValue(name,out value)&&value is bool?(bool)value:fallback;}
         public static void SetFlag(string name,bool value){var values=Load();values[name]=value;Save(values);}
-        public static void SetValues(IDictionary<string,object> changes){var values=Load();foreach(var entry in changes)values[entry.Key]=entry.Value;Save(values);}
+        public static void SetValues(IDictionary<string,object> changes) {
+            var values=Load();
+            foreach(var entry in changes) {
+                if(entry.Value==null)values.Remove(entry.Key);
+                else values[entry.Key]=entry.Value;
+            }
+            Save(values);
+        }
+        public static void ClearText(string name,string expected) {
+            var values=Load();
+            object value;
+            if(values.TryGetValue(name,out value)&&string.Equals(value as string,expected,StringComparison.Ordinal)) {
+                values.Remove(name);
+                Save(values);
+            }
+        }
         public static string GetText(string name){object value;return Load().TryGetValue(name,out value)?value as string:null;}
         public static void SetText(string name,string value){var values=Load();values[name]=value;Save(values);}
         static Dictionary<string,object> Answers(Dictionary<string,object> values,string section){object map;return values.TryGetValue(section,out map)?map as Dictionary<string,object>??new Dictionary<string,object>():new Dictionary<string,object>();}

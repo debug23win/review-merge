@@ -1,13 +1,15 @@
 """Main window, settings dialog and scrolling at reduced window sizes."""
 import os, shutil, subprocess, uuid
 from pathlib import Path
+from openpyxl import Workbook
+from openpyxl.workbook.defined_name import DefinedName
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'tests/.runs' / uuid.uuid4().hex
 OUT.mkdir(parents=True)
 # The harness opens the window, shows the link as after a saved answer (no settings are written) and checks the controls.
 HARNESS = r'''
-using System; using System.Collections.Generic; using System.Drawing; using System.Linq; using System.Reflection; using System.Windows.Forms; using ReviewMerge;
+using System; using System.Collections.Generic; using System.Drawing; using System.IO; using System.Linq; using System.Reflection; using System.Windows.Forms; using ReviewMerge;
 class UiTest {
     static MainForm f;
     static T Get<T>(string name){return (T)typeof(MainForm).GetField(name,BindingFlags.NonPublic|BindingFlags.Instance).GetValue(f);}
@@ -39,9 +41,17 @@ class UiTest {
         var button=Get<Button>("settingsButton");
         if(!button.Visible||!Inside(button))errors.Add("settings button clipped "+button.Bounds);
         if(ControlsIn(f).OfType<CheckBox>().Any())errors.Add("checkbox still in the main window");
+        var readTitle=typeof(XlsxReader).GetMethod("ReadSummaryTitle",BindingFlags.Static|BindingFlags.NonPublic);
+        Func<string,string,string> title=(file,sheet)=>(string)readTitle.Invoke(null,
+            new object[]{Path.Combine(AppDomain.CurrentDomain.BaseDirectory,file),sheet,"Все загруженные файлы"});
+        string archiveTitle=title("title-fixture.xlsx","СВОД для архива");
+        if(archiveTitle!="Архивный заголовок\nВторая строка")errors.Add("archive title "+archiveTitle);
+        if(title("title-fixture.xlsx","СВОД")!="Заголовок СВОД")errors.Add("explicit summary title");
+        if(title("title-other.xlsx","СВОД для архива")!="Другой заголовок")errors.Add("fallback title for the next workbook");
+        if(title("title-tracked.xlsx","Новое имя")!="Заголовок переименованного листа")errors.Add("tracked summary title");
         var type=typeof(MainForm).Assembly.GetType("ReviewMerge.BuildSettingsDialog",true);
         foreach(bool rd in new[]{false,true}) {
-            using(var dialog=(Form)Activator.CreateInstance(type,new object[]{rd})) {
+            using(var dialog=(Form)Activator.CreateInstance(type,new object[]{rd,archiveTitle})) {
                 dialog.Show(f);Pump();
                 var options=ControlsIn(dialog).OfType<CheckBox>().ToList();
                 if(options.Count!=(rd?3:8))errors.Add("settings flags count "+options.Count);
@@ -51,8 +61,20 @@ class UiTest {
                 }
                 var editor=ControlsIn(dialog).OfType<TextBox>().SingleOrDefault();
                 if(rd?editor!=null:editor==null||!editor.Multiline||!Inside(editor))errors.Add("invalid title editor");
+                if(!rd&&editor!=null&&editor.Text!="Архивный заголовок"+Environment.NewLine+"Вторая строка")errors.Add("title field was not filled");
                 if(!Inside((Control)dialog.AcceptButton)||!Inside((Control)dialog.CancelButton))errors.Add("settings buttons clipped");
             }
+        }
+    }
+    static void CheckNewReviewDateDialog(List<string> errors) {
+        var type=typeof(MainForm).Assembly.GetType("ReviewMerge.NewReviewDateDialog",true);
+        using(var dialog=(Form)Activator.CreateInstance(type,new object[]{new DateTime(2026,12,7),new DateTime(2026,12,4)})) {
+            dialog.Show(f);Pump();
+            var choices=ControlsIn(dialog).OfType<Button>().ToDictionary(b=>b.DialogResult);
+            if(!choices[DialogResult.Yes].Text.EndsWith("07.12.2026")||
+               !choices[DialogResult.No].Text.EndsWith("04.12.2026")||
+               dialog.CancelButton!=choices[DialogResult.Cancel]||choices.Values.Any(b=>!b.Visible||!Inside(b)))
+                errors.Add("invalid date choices");
         }
     }
     [STAThread] static int Main() {
@@ -60,7 +82,7 @@ class UiTest {
         float scale=f.CurrentAutoScaleDimensions.Height/96f;var errors=new List<string>();
         CheckBoxChoice(errors,false);CheckBoxChoice(errors,true);
         var link=Get<LinkLabel>("forgetNames");link.Text="Забыть сохранённые ответы (12)";link.Visible=true;f.PerformLayout();Pump();
-        CheckSettings(errors);
+        CheckSettings(errors);CheckNewReviewDateDialog(errors);
         Get<TableLayoutPanel>("baseLine").Visible=true;Pump();
         var basePath=Get<TextBox>("basePath");
         if(!basePath.Visible||!Inside(basePath))errors.Add("element base path clipped "+basePath.Bounds);
@@ -79,6 +101,20 @@ class UiTest {
     }
 }
 '''
+book = Workbook()
+book.active.title = 'СВОД'
+book.active['A1'] = 'Заголовок СВОД'
+archive = book.create_sheet('СВОД для архива')
+archive['A1'] = 'Архивный заголовок\nВторая строка'
+book.save(OUT / 'title-fixture.xlsx')
+book.remove(archive)
+book.active['A1'] = 'Другой заголовок'
+book.save(OUT / 'title-other.xlsx')
+book.active.title = 'Старое имя'
+book.active['A1'] = 'Заголовок переименованного листа'
+book.defined_names.add(DefinedName('_ReviewMergeSummarySheet', attr_text="'Старое имя'!$A$1"))
+book.save(OUT / 'title-tracked.xlsx')
+book.close()
 shutil.copy(ROOT / 'Свод_проверки.exe', OUT / 'Свод_проверки.exe')
 (OUT / 'UiTest.cs').write_text(HARNESS, encoding='utf-8')
 # csc of the .NET Framework on Windows, mcs of Mono elsewhere; the same switches with «/» or «-».

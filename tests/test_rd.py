@@ -435,6 +435,11 @@ assert review_fields(own) == ('Анна', D(7), 'Да')
 build(own, correction, switches=['--update-existing-reviews', '--current-date-for-new'])
 assert review_fields(own) == ('Борис', D(6), 'Нет')
 
+report_date = form(B / 'Дата свода для РД.xlsx', [row('К1', '1.1')])
+incoming = form(B / 'Проверка РД с прежней датой.xlsx', [row('К1', '1.1', who='Анна', date=D(6))])
+assert 'error' not in build(report_date, incoming, switches=['--report-date-for-new'])
+assert review_fields(report_date)[:2] == ('Анна', D(8))
+
 # A damaged base file is named in Russian; the book does not change.
 damaged = B / 'Битая база.xlsx'; damaged.write_bytes(b'not a zip file')
 before = Path(based).read_bytes()

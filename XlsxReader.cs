@@ -124,11 +124,14 @@ namespace ReviewMerge {
             if (entry.Length > 150000000) throw new InvalidDataException("Раздел Excel слишком большой: " + entryName);
             try {
                 using (var stream = entry.Open())
-                using (var reader = XmlReader.Create(stream, new XmlReaderSettings {
-                    DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 150000000 }))
+                using (var reader = ReadXml(stream))
                     return XDocument.Load(reader);
             } catch (XmlException ex) { throw new DamagedBookException(entryName, ex); }
             catch (InvalidDataException ex) { throw new DamagedBookException(entryName, ex); }
+        }
+        static XmlReader ReadXml(Stream stream) {
+            return XmlReader.Create(stream, new XmlReaderSettings {
+                DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 150000000 });
         }
         static object RawValue(XElement cell,IList<string> strings) {
             if(cell==null)return null;
@@ -143,6 +146,21 @@ namespace ReviewMerge {
             foreach (char ch in address) { if (ch < 'A' || ch > 'Z') break; result = result * 26 + ch - 'A' + 1; }
             return result;
         }
+        static string WorksheetPart(ZipArchive zip, XElement sheet) {
+            var rels = Load(zip, "xl/_rels/workbook.xml.rels");
+            string id = (string)sheet.Attribute(Rel + "id");
+            var relationship = rels.Root.Elements().FirstOrDefault(e => (string)e.Attribute("Id") == id);
+            if (relationship == null) throw new InvalidDataException("Не удалось найти основной лист Excel.");
+            string target = ((string)relationship.Attribute("Target")).Replace('\\', '/');
+            target = target.StartsWith("/") ? target.TrimStart('/') : "xl/" + target;
+            if (target.Contains("../")) throw new InvalidDataException("Неподдерживаемая ссылка на лист Excel.");
+            return target;
+        }
+        static List<string> SharedStrings(ZipArchive zip) {
+            return zip.GetEntry("xl/sharedStrings.xml") == null ? new List<string>() :
+                Load(zip, "xl/sharedStrings.xml").Root.Elements(Ns + "si")
+                    .Select(e => string.Concat(e.Descendants(Ns + "t").Select(t => t.Value))).ToList();
+        }
         // The worksheet of a sheet name (null when the book has no such sheet), the shared strings and the date system of the book.
         static XDocument SheetXml(ZipArchive zip, string sheetName, out List<string> strings, out bool date1904) {
             var workbook = Load(zip, "xl/workbook.xml");
@@ -152,19 +170,38 @@ namespace ReviewMerge {
             var sheet = workbook.Descendants(Ns + "sheet").FirstOrDefault(s =>
                 string.Equals(((string)s.Attribute("name") ?? "").Trim(), sheetName.Trim(), StringComparison.OrdinalIgnoreCase));
             if (sheet == null) return null;
-            var rels = Load(zip, "xl/_rels/workbook.xml.rels");
-            string id = (string)sheet.Attribute(Rel + "id");
-            var relationship = rels.Root.Elements().FirstOrDefault(e => (string)e.Attribute("Id") == id);
-            if (relationship == null) throw new InvalidDataException("Не удалось найти основной лист Excel.");
-            string target = ((string)relationship.Attribute("Target")).Replace('\\', '/');
-            target = target.StartsWith("/") ? target.TrimStart('/') : "xl/" + target;
-            if (target.Contains("../")) throw new InvalidDataException("Неподдерживаемая ссылка на лист Excel.");
-            if (zip.GetEntry("xl/sharedStrings.xml") != null)
-                strings.AddRange(Load(zip, "xl/sharedStrings.xml").Root.Elements(Ns + "si")
-                    .Select(e => string.Concat(e.Descendants(Ns + "t").Select(t => t.Value))));
-            var data = Load(zip, target);
+            strings = SharedStrings(zip);
+            var data = Load(zip, WorksheetPart(zip, sheet));
             Rules.NumberCells(data);
             return data;
+        }
+
+        internal static string ReadSummaryTitle(string path,string preferredName,string mainName) {
+            return ReadBook(path, () => {
+                using (var file = new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite))
+                using (var zip = OpenBook(file)) {
+                    var book = Load(zip,"xl/workbook.xml");
+                    var sheets = book.Root.Element(Ns+"sheets").Elements(Ns+"sheet").ToList();
+                    var names = sheets.Select(s=>(string)s.Attribute("name")).ToList();
+                    string target = SummaryTab.Resolve(preferredName,n=>names.Any(name=>string.Equals(name.Trim(),n,StringComparison.OrdinalIgnoreCase)));
+                    var reserved = SummaryTab.Reserved(mainName);
+                    if (reserved.Contains(target)) return null;
+                    string source = SummaryTab.ExistingSource(target,SummaryTab.Tracked(book),names.Where(n=>!reserved.Contains(n.Trim())).ToList());
+                    if (source == null) return null;
+                    var entry = zip.GetEntry(WorksheetPart(zip,sheets.First(s=>(string)s.Attribute("name")==source)));
+                    if (entry == null) throw new InvalidDataException("Не удалось прочитать сводную вкладку книги.");
+                    using (var stream = entry.Open())
+                    using (var reader = ReadXml(stream)) {
+                        if (!reader.ReadToFollowing("row",Ns.NamespaceName) || (reader.GetAttribute("r") ?? "1") != "1") return null;
+                        var row = (XElement)XNode.ReadFrom(reader);
+                        var first = row.Element(Ns+"c");
+                        if (first == null || ((string)first.Attribute("r") ?? "A1") != "A1") return null;
+                        var strings = (string)first.Attribute("t") == "s" ? SharedStrings(zip) : new List<string>();
+                        string title = RawValue(first,strings) as string;
+                        return string.IsNullOrWhiteSpace(title) ? null : title.Trim();
+                    }
+                }
+            });
         }
         // Values of the first width columns of every row of a sheet, as SourceRow reads them; null when there is no such sheet.
         public static RawSheet ReadSheet(string path, string sheetName, int width) {
