@@ -636,7 +636,7 @@ namespace ReviewMerge {
             }
             int t = last;
             int note = Rs(12, h: "left", wrap: false);
-            foreach (var block in summaryNotes.DefaultIfEmpty(new[]{"Примечание:"})) {
+            foreach (var block in summaryNotes.Select(section => section.TextLines).DefaultIfEmpty(new[]{"Примечание:"})) {
                 t++;
                 foreach (string text in block) { t++; sh.Merge(t, 1, t, 19); sh.Set(t, 1, text, note); }
             }

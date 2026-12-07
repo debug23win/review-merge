@@ -64,6 +64,7 @@ namespace ReviewMerge {
         public bool CarryForwardRemarks;
         public bool LightweightSummary=true;
         public string SummarySheetName=SummaryTab.Archive;
+        public string SummaryTitle;
         // Working documentation: the RD check sheet («Проверка комплектов») instead of the PD register.
         public bool Rd;
         // «Примечание» (comments) counts as a remark: by default yes for PD, no for RD.

@@ -1,4 +1,4 @@
-"""Main window layout: the settings rows with the link to forget the answers, the toolbar buttons and a short window that scrolls."""
+"""Main window, settings dialog and scrolling at reduced window sizes."""
 import os, shutil, subprocess, uuid
 from pathlib import Path
 
@@ -7,7 +7,7 @@ OUT = ROOT / 'tests/.runs' / uuid.uuid4().hex
 OUT.mkdir(parents=True)
 # The harness opens the window, shows the link as after a saved answer (no settings are written) and checks the controls.
 HARNESS = r'''
-using System; using System.Collections.Generic; using System.Drawing; using System.Reflection; using System.Windows.Forms; using ReviewMerge;
+using System; using System.Collections.Generic; using System.Drawing; using System.Linq; using System.Reflection; using System.Windows.Forms; using ReviewMerge;
 class UiTest {
     static MainForm f;
     static T Get<T>(string name){return (T)typeof(MainForm).GetField(name,BindingFlags.NonPublic|BindingFlags.Instance).GetValue(f);}
@@ -29,21 +29,43 @@ class UiTest {
     }
     // Fully inside the client area of every parent up to the page, which scrolls.
     static bool Inside(Control c){var r=new Rectangle(Point.Empty,c.Size);for(Control k=c;k.Parent!=null&&!(k is TabPage);k=k.Parent){r.Offset(k.Location);if(r.Left<0||r.Top<0||r.Right>k.Parent.ClientSize.Width||r.Bottom>k.Parent.ClientSize.Height)return false;}return true;}
+    static IEnumerable<Control> ControlsIn(Control parent) {
+        foreach(Control child in parent.Controls) {
+            yield return child;
+            foreach(var item in ControlsIn(child))yield return item;
+        }
+    }
+    static void CheckSettings(List<string> errors) {
+        var button=Get<Button>("settingsButton");
+        if(!button.Visible||!Inside(button))errors.Add("settings button clipped "+button.Bounds);
+        if(ControlsIn(f).OfType<CheckBox>().Any())errors.Add("checkbox still in the main window");
+        var type=typeof(MainForm).Assembly.GetType("ReviewMerge.BuildSettingsDialog",true);
+        foreach(bool rd in new[]{false,true}) {
+            using(var dialog=(Form)Activator.CreateInstance(type,new object[]{rd})) {
+                dialog.Show(f);Pump();
+                var options=ControlsIn(dialog).OfType<CheckBox>().ToList();
+                if(options.Count!=(rd?3:8))errors.Add("settings flags count "+options.Count);
+                foreach(var option in options) {
+                    if(!option.Visible||!Inside(option)||option.Width<option.PreferredSize.Width)
+                        errors.Add("settings flag clipped "+option.Text+" "+option.Bounds);
+                }
+                var editor=ControlsIn(dialog).OfType<TextBox>().SingleOrDefault();
+                if(rd?editor!=null:editor==null||!editor.Multiline||!Inside(editor))errors.Add("invalid title editor");
+                if(!Inside((Control)dialog.AcceptButton)||!Inside((Control)dialog.CancelButton))errors.Add("settings buttons clipped");
+            }
+        }
+    }
     [STAThread] static int Main() {
         f=new MainForm();f.StartPosition=FormStartPosition.Manual;f.Location=new Point(0,0);f.Show();Pump();
         float scale=f.CurrentAutoScaleDimensions.Height/96f;var errors=new List<string>();
         CheckBoxChoice(errors,false);CheckBoxChoice(errors,true);
         var link=Get<LinkLabel>("forgetNames");link.Text="Забыть сохранённые ответы (12)";link.Visible=true;f.PerformLayout();Pump();
-        if(!Get<RadioButton>("rdMode").Checked&&!Inside(Get<CheckBox>("matchSurnames")))errors.Add("match surnames checkbox hidden "+Get<CheckBox>("matchSurnames").Bounds);
-        if(!Get<CheckBox>("updateExisting").Visible||!Inside(Get<CheckBox>("updateExisting")))errors.Add("update existing checkbox is hidden or clipped");
+        CheckSettings(errors);
+        Get<TableLayoutPanel>("baseLine").Visible=true;Pump();
+        var basePath=Get<TextBox>("basePath");
+        if(!basePath.Visible||!Inside(basePath))errors.Add("element base path clipped "+basePath.Bounds);
         var summarySheet=Get<TextBox>("summarySheetName");
         if(!summarySheet.Visible||!Inside(summarySheet))errors.Add("summary sheet name is hidden or clipped "+summarySheet.Bounds+" in "+summarySheet.Parent.ClientSize);
-        var allVolumes=Get<CheckBox>("countAllVolumes");
-        if(Get<RadioButton>("rdMode").Checked?allVolumes.Visible:!allVolumes.Visible||!Inside(allVolumes))errors.Add("invalid placement of the count all volumes checkbox");
-        var carry=Get<CheckBox>("carryForwardRemarks");
-        if(Get<RadioButton>("rdMode").Checked?carry.Visible:!carry.Visible||!Inside(carry))errors.Add("invalid placement of the carry forward remarks checkbox");
-        var light=Get<CheckBox>("lightweightSummary");
-        if(Get<RadioButton>("rdMode").Checked?light.Visible:!light.Visible||!Inside(light))errors.Add("invalid placement of the lightweight summary checkbox "+light.Bounds+" in "+light.Parent.ClientSize);
         if(!Inside(link)||link.Width<link.GetPreferredSize(Size.Empty).Width-1)errors.Add("forget link "+link.Bounds);
         int n=0;foreach(var b in Get<List<Button>>("editingButtons")){n++;if(b.Visible&&!Inside(b))errors.Add("button "+n+" clipped "+b.Bounds);}
         // A window as low as the working area of 1920x1080 at 150 %: the list and the log keep about four rows and the page scrolls.

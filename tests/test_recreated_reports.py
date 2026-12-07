@@ -232,6 +232,8 @@ def test_summary_sheet_name():
     archived['A2'] = 'По состоянию на 17:00 04.10.2026'
     archived['B20'] = 'Примечание:'
     archived['B21'] = 'Сметы отозваны на доработку'
+    archived['B21'].font = Font(name='Times New Roman', size=11, italic=True)
+    title = 'СВОДНАЯ ТАБЛИЦА ПО ПРОВЕРКЕ\nДЛЯ ПЕРЕДАЧИ В АРХИВ'
     links = book.create_sheet('Связи')
     links['A1'] = f"='{standard.title}'!D8+'{archive}'!F8"
     links['A2'] = '="СВОД!D8"'
@@ -248,13 +250,16 @@ def test_summary_sheet_name():
         assert book[name].print_area and book['Связи'].print_area
         assert book['Связи']['A1'].value == f"='{escaped}'!D8+'{escaped}'!F8"
         assert book['Связи']['A2'].value == '="СВОД!D8"'
-        text = [c.value for c in book[name]['A'] if c.data_type == 's']
-        assert text.count('Сметы отозваны на доработку') == 1
-        assert 'Примечание: По состоянию на 17:00 04.10.2026' in text
+        assert book[name]['A1'].value == title and book[name]['A1'].alignment.wrap_text
+        assert book[name]['A2'].value == 'По состоянию на 17:00 04.10.2026'
+        text = [c.value for row in book[name].iter_rows(max_col=2) for c in row if c.data_type == 's']
+        note_lines = [c for c in book[name]['B'] if c.value == 'Сметы отозваны на доработку']
+        assert len(note_lines) == 1 and note_lines[0].font.italic and note_lines[0].font.name == 'Times New Roman'
+        assert 'Примечание:' in text
         assert 'Примечание: данные из старого свода' in text
         book.close()
 
-    run(target, target, AS_OF, '--recalculate-history')
+    run(target, target, AS_OF, '--recalculate-history', f'--summary-title={title}')
     check_sheet(archive)
     run(target, target, AS_OF, '--recalculate-history', f'--summary-sheet={custom}')
     check_sheet(custom)

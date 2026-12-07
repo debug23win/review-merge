@@ -23,6 +23,8 @@ namespace ReviewMerge {
         sealed class RemarksSnapshot {
             public DateTime Date;
             public RemarkTotals WithNotes,WithoutNotes,Reported;
+            public int? WithNotesToday,WithoutNotesToday;
+            public int? Today(bool notes) { return notes?WithNotesToday:WithoutNotesToday; }
             public RemarkTotals Actual(bool notes) { return notes?WithNotes:WithoutNotes; }
         }
 
@@ -39,6 +41,7 @@ namespace ReviewMerge {
         static RemarksSnapshot CountRemarkSnapshot(MergeResult result,IEnumerable<IEnumerable<int>> groups,DateTime date,bool hasResolved) {
             double cutoff=date.ToOADate();
             int withNotes=0,resolvedWithNotes=0,withoutNotes=0,resolvedWithoutNotes=0;
+            int withNotesToday=0,withoutNotesToday=0;
             foreach(var group in groups) {
                 var rows=group.Select(i=>result.Rows[i]).ToList();
                 if(rows.Any(r=>Text(r.Values[8])=="" || !(XlsxReader.DateSerial(r.Values[9])<=cutoff)) ||
@@ -46,11 +49,18 @@ namespace ReviewMerge {
                 bool other=rows.Any(r=>HasPdRemark(r,false));
                 if(!other&&!rows.Any(r=>Text(r.Values[19])!="")) continue;
                 bool resolved=hasResolved&&rows.Any(r=>Rules.IsResolved(r.Resolved));
-                withNotes++;if(resolved)resolvedWithNotes++;
-                if(other){withoutNotes++;if(resolved)resolvedWithoutNotes++;}
+                bool today=rows.Any(r=>XlsxReader.DateSerial(r.Values[9])==cutoff);
+                withNotes++;
+                if(today)withNotesToday++;
+                if(resolved)resolvedWithNotes++;
+                if(other) {
+                    withoutNotes++;
+                    if(today)withoutNotesToday++;
+                    if(resolved)resolvedWithoutNotes++;
+                }
             }
             return new RemarksSnapshot{Date=date,WithNotes=new RemarkTotals(withNotes,resolvedWithNotes),
-                WithoutNotes=new RemarkTotals(withoutNotes,resolvedWithoutNotes)};
+                WithoutNotes=new RemarkTotals(withoutNotes,resolvedWithoutNotes),WithNotesToday=withNotesToday,WithoutNotesToday=withoutNotesToday};
         }
 
         RemarksSnapshot ReadRemarkSnapshot() {
@@ -59,11 +69,16 @@ namespace ReviewMerge {
             if(item==null)return null;
             string[] fields=item.Value.Trim('"').Split('|');
             DateTime date;
-            if(fields.Length!=8||fields[0]!="1"||!DateTime.TryParseExact(fields[1],"yyyy-MM-dd",Inv,DateTimeStyles.None,out date))return null;
-            var values=new int[6];
+            bool withDay=fields.Length==10&&fields[0]=="2";
+            if(!(withDay||fields.Length==8&&fields[0]=="1")||!DateTime.TryParseExact(fields[1],"yyyy-MM-dd",Inv,DateTimeStyles.None,out date))return null;
+            var values=new int[fields.Length-2];
             for(int i=0;i<values.Length;i++)if(!int.TryParse(fields[i+2],NumberStyles.None,Inv,out values[i]))return null;
             var snapshot=new RemarksSnapshot{Date=date,WithNotes=new RemarkTotals(values[0],values[1]),
                 WithoutNotes=new RemarkTotals(values[2],values[3]),Reported=new RemarkTotals(values[4],values[5])};
+            if(withDay) {
+                snapshot.WithNotesToday=values[6];snapshot.WithoutNotesToday=values[7];
+                if(values[6]>snapshot.WithNotes.Total||values[7]>snapshot.WithoutNotes.Total)return null;
+            }
             return snapshot.WithNotes.Valid&&snapshot.WithoutNotes.Valid&&snapshot.Reported.Valid?snapshot:null;
         }
 
@@ -71,9 +86,9 @@ namespace ReviewMerge {
             var names=DefinedNames();
             names.Elements(N+"definedName").Where(e=>(string)e.Attribute("name")==RemarksSnapshotName&&e.Attribute("localSheetId")==null).Remove();
             if(snapshot==null)return;
-            string value="1|"+snapshot.Date.ToString("yyyy-MM-dd",Inv)+"|"+string.Join("|",new[]{
+            string value="2|"+snapshot.Date.ToString("yyyy-MM-dd",Inv)+"|"+string.Join("|",new[]{
                 snapshot.WithNotes.Total,snapshot.WithNotes.Resolved,snapshot.WithoutNotes.Total,snapshot.WithoutNotes.Resolved,
-                snapshot.Reported.Total,snapshot.Reported.Resolved}.Select(n=>n.ToString(Inv)));
+                snapshot.Reported.Total,snapshot.Reported.Resolved,snapshot.WithNotesToday.Value,snapshot.WithoutNotesToday.Value}.Select(n=>n.ToString(Inv)));
             names.Add(new XElement(N+"definedName",new XAttribute("name",RemarksSnapshotName),new XAttribute("hidden",1),"\""+value+"\""));
         }
 
@@ -128,12 +143,17 @@ namespace ReviewMerge {
                 progress(45,"Предыдущие итоги замечаний на подходящую дату не найдены. Итоги рассчитаны по реестру.");
                 return;
             }
-            if(saved==null) {
-                // Earlier reports store the displayed values. Rebuild the matching register baseline once.
+            if(saved==null||date.Value==asOf.Date&&!saved.Today(options.NotesCount).HasValue) {
+                // Older books lack some baseline values. Read the register before merging the new files.
                 var original=MergeEngine.Collect(new[]{firstFile},mainName,date.Value,(n,s)=>{},token,
                     new MergeOptions{RecalculateHistory=true,KeepLegacyColumns=options.KeepLegacyColumns},true);
                 var groups=Enumerable.Range(0,original.Rows.Count).GroupBy(i=>original.VolumeKeys[i],StringComparer.Ordinal);
-                saved=CountRemarkSnapshot(original,groups,date.Value,true);
+                var baseline=CountRemarkSnapshot(original,groups,date.Value,true);
+                if(saved==null)saved=baseline;
+                else {
+                    saved.WithNotesToday=baseline.WithNotesToday;
+                    saved.WithoutNotesToday=baseline.WithoutNotesToday;
+                }
             }
             saved.Reported=reported.Value;
             previousRemarks=saved;
@@ -362,7 +382,7 @@ namespace ReviewMerge {
             string xr=LocalRange(h+3,7,last),zr=LocalRange(h+5,7,last),cr=LocalRange(h+11,7,last),vdr=LocalRange(vh+1,7,vlast),vir=LocalRange(vh+2,7,vlast),isv=","+LocalRange(h+2,7,vlast)+",1";
             if(!options.KeepLegacyReport) {
                 WriteReference(g,h,1);
-                WriteRecreatedReports(result,calendar,asOf,dates,issues,typeCounts,stage??1);
+                WriteRecreatedReports(result,calendar,asOf,dates,issues,typeCounts,stage??1,previous);
                 return;
             }
             if(formatted) {
