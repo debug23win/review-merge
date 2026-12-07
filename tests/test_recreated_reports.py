@@ -19,9 +19,11 @@ EXCLUDED_REVIEWERS = {'Громов', 'Громов Григорий Григо�
 
 
 def assert_report_reviewers(book, included, excluded):
-    """Filtering applies to every generated report, not to preserved source rows."""
+    """The date tables list reviewers with completed volumes; the box register also lists box owners."""
     for name in REPORTS:
-        labels = {cell.value for row in book[name] for cell in row
+        sheet=book[name]
+        last=int(sheet.print_area.rsplit('$S$',1)[1]) if name == 'СВОД' else sheet.max_row
+        labels = {cell.value for row in sheet.iter_rows(max_row=last) for cell in row
                   if isinstance(cell.value, str) and cell.data_type != 'f'}
         assert set(included) <= labels, (name, 'missing qualified reviewers', set(included) - labels)
         assert not set(excluded) & labels, (name, 'unqualified reviewers remain', set(excluded) & labels)
@@ -53,7 +55,8 @@ def assert_unframed(sheet, first=1, last=3, width=None):
     """Check every cell, including otherwise empty merged/title cells."""
     for row in sheet.iter_rows(min_row=first, max_row=last, max_col=width or sheet.max_column):
         for cell in row:
-            assert not cell.alignment.wrap_text, (sheet.title, cell.coordinate, 'wrapped caption')
+            if sheet.title != 'СВОД' or cell.coordinate not in ('A1', 'A2'):
+                assert not cell.alignment.wrap_text, (sheet.title, cell.coordinate, 'wrapped caption')
             assert all(getattr(cell.border, edge).style in (None, 'none') for edge in EDGES), (
                 sheet.title, cell.coordinate, 'border outside table', cell.border)
 
@@ -202,13 +205,14 @@ def test_layout_migration():
     assert any('исходные сведения' in str(c.value) for row in w['СВОД'] for c in row)
     assert w['Справка по томам']['B1'].value == 89 and w['Справка по томам']['B2'].value == 1975
 
-    # Existing report tabs must also be regenerated, including stale formatting and formulas.
+    # Regenerate the tables and their styles while keeping the editable title of the summary.
     for tab in REPORTS:
         w[tab]['A1'] = 'ПОВРЕЖДЕНО'
         w[tab]['A4'].border = Border()
         w[tab]['C6'].font = Font(color='FF00FF')
     w.save(target); run(target, source); w = validate(target)
-    assert all(w[s]['A1'].value != 'ПОВРЕЖДЕНО' for s in REPORTS)
+    assert w['СВОД']['A1'].value == 'ПОВРЕЖДЕНО'
+    assert all(w[s]['A1'].value != 'ПОВРЕЖДЕНО' for s in REPORTS - {'СВОД'})
     assert w['Справка по томам']['B2'].value == 1975
     no_layout = B / 'no-layout.xlsx'
     w = load_workbook(source); w.remove(w['Свод']); w.save(no_layout)
@@ -349,7 +353,8 @@ def assert_remarks_row(summary, last):
     """The volumes with remarks sit above the table; the breakdown sits below the print area."""
     text = str(summary.cell(4, 4).value)
     assert str(summary.print_area).endswith(f'$S${last}') and text.startswith('="Всего"&CHAR(10)&"замечаний: "'), (last, summary.print_area, text)
-    assert summary.cell(last + 2, 1).value.startswith('Расшифровка замечаний по реестру')
+    breakdowns = [c.row for c in summary['A'] if str(c.value or '').startswith('Расшифровка замечаний по реестру')]
+    assert len(breakdowns) == 1 and breakdowns[0] > last
     assert summary.cell(5, 1).value == 'Этап' and summary.cell(8, 1).value == 'Этап 1'
 
 
@@ -454,7 +459,11 @@ def test_reviewer_histories_and_global_totals():
     global_cumulative = [0, 0]
     assert_remarks_row(summary, 7 + len(dates) * (len(reviewers) + 1))
     assert summary.max_column == 19
-    assert sheet_xml(target, 'СВОД').find('s:dimension', NS).get('ref') == 'A1:S33'
+    assert sheet_xml(target, 'СВОД').find('s:dimension', NS).get('ref') == f'A1:S{summary.max_row}'
+    footer = next(c.row for c in summary['B'] if c.value == 'Проверяющие:')
+    assert summary.cell(footer, 3).value == 'Кол-во коробов:'
+    owners = {summary_values.cell(r, 2).value: summary_values.cell(r, 3).value for r in range(footer + 1, footer + 5)}
+    assert owners == {'Анна': 2, 'Борис': 2, 'Егоров': 1, 'Дьяков': 1}
     seen = []
     for index, date in enumerate(dates):
         row = 8 + index * (len(reviewers) + 1)

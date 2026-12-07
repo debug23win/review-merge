@@ -108,25 +108,107 @@ namespace DesktopUpdates {
                     string destination=Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory);
                     string probe=Path.Combine(destination,".update-write-"+Guid.NewGuid().ToString("N"));using(File.Create(probe)){}File.Delete(probe);
                     stage=await Task.Run(()=>Download(latest));string helper=Path.Combine(Path.GetDirectoryName(stage),"update-helper.exe");File.Copy(Application.ExecutablePath,helper);
-                    Process.Start(new ProcessStartInfo(helper,"--apply-update "+Process.GetCurrentProcess().Id+" \""+destination.TrimEnd('\\')+"\" \""+stage+"\""){UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden});stage=null;form.Close();
+                    Process.Start(new ProcessStartInfo(helper,"--apply-update "+Process.GetCurrentProcess().Id+" \""+destination.TrimEnd('\\')+"\" \""+stage+"\""){
+                        UseShellExecute=false,WindowStyle=ProcessWindowStyle.Normal
+                    });
+                    stage=null;form.Close();
                 }catch(Exception ex){if(stage!=null)try{Directory.Delete(Path.GetDirectoryName(stage),true);}catch{}form.Enabled=true;MessageBox.Show(form,"Обновление не установлено: "+ex.Message+"\nРаспакуйте программу в папку, где разрешена запись, и повторите попытку.","Обновления",MessageBoxButtons.OK,MessageBoxIcon.Error);link.Text="Установить v"+latest.Version.ToString(3);link.Enabled=true;}
             };
             form.Shown+=(s,e)=>{if(Environment.GetCommandLineArgs().Length==1){check(false);Task.Run(()=>Clean(CacheFolder));}};return link;
         }
         public static int Apply(string[] args) {
-            if(args.Length!=4)return 1;string destination=Path.GetFullPath(args[2]),stage=Path.GetFullPath(args[3]);
+            if(args.Length!=4)return 1;
+            int result=1;
+            using(var window=new UpdateWindow()) {
+                window.Shown+=async (sender,e)=>{
+                    var status=new Progress<string>(window.ShowStep);
+                    try {
+                        await Task.Run(()=>Install(args,status));
+                        result=0;
+                        window.Finish();
+                    } catch(Exception ex) {
+                        window.ShowError(ex.Message);
+                    }
+                };
+                Application.Run(window);
+            }
+            return result;
+        }
+        static void Install(string[] args,IProgress<string> status) {
+            string destination=Path.GetFullPath(args[2]),stage=Path.GetFullPath(args[3]);
             string backup=Path.Combine(destination,".update-backup-"+DateTime.Now.ToString("yyyyMMddHHmmss"));var changed=new List<string>();
             try{
+                status.Report("Ожидание закрытия предыдущей версии…");
                 int pid=int.Parse(args[1]);try{using(var old=Process.GetProcessById(pid))if(!old.WaitForExit(60000))throw new IOException("Предыдущий экземпляр программы не завершился.");}catch(ArgumentException){}
+                status.Report("Резервное копирование и установка обновления…");
                 if(!File.Exists(Path.Combine(stage,AppInfo.Executable)))throw new FileNotFoundException("Пакет обновления отсутствует.");Directory.CreateDirectory(backup);
                 foreach(string name in Allowed){string src=Path.Combine(stage,name),dst=Path.Combine(destination,name);if(!File.Exists(src))continue;
                     if(!Path.GetFullPath(dst).StartsWith(destination.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Недопустимая папка обновления.");
                     if(File.Exists(dst))File.Copy(dst,Path.Combine(backup,name),true);changed.Add(name);File.Copy(src,dst,true);
                 }
                 File.WriteAllText(Path.Combine(backup,"Обновление.txt"),"Обновление установлено "+DateTime.Now+". Предыдущие файлы сохранены в этой папке.",Encoding.UTF8);
-                Process.Start(new ProcessStartInfo(Path.Combine(destination,AppInfo.Executable)){UseShellExecute=true,WorkingDirectory=destination});return 0;
-            }catch(Exception ex){foreach(string name in changed){string prior=Path.Combine(backup,name);if(File.Exists(prior))try{File.Copy(prior,Path.Combine(destination,name),true);}catch{}}
-                MessageBox.Show("Обновление не завершено. Предыдущая версия восстановлена, если её файлы были скопированы.\n"+ex.Message,"Обновление",MessageBoxButtons.OK,MessageBoxIcon.Error);return 1;}
+                status.Report("Запуск обновлённой программы…");
+                Process.Start(new ProcessStartInfo(Path.Combine(destination,AppInfo.Executable)){UseShellExecute=true,WorkingDirectory=destination});
+            }catch {
+                foreach(string name in changed){string prior=Path.Combine(backup,name);if(File.Exists(prior))try{File.Copy(prior,Path.Combine(destination,name),true);}catch{}}
+                throw;
+            }
+        }
+
+        sealed class UpdateWindow : Form {
+            readonly Label step=new Label {Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Text="Подготовка к установке…"};
+            readonly ProgressBar bar=new ProgressBar {Dock=DockStyle.Fill,Style=ProgressBarStyle.Marquee};
+            readonly TextBox error=new TextBox {Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,Visible=false};
+            readonly Button close=new Button {Text="Закрыть",AutoSize=true,Anchor=AnchorStyles.Right,Visible=false};
+            bool installing=true;
+
+            public UpdateWindow() {
+                Text="Обновление — Свод проверки";
+                Font=new Font("Segoe UI",10);
+                AutoScaleDimensions=new SizeF(96,96);
+                AutoScaleMode=AutoScaleMode.Dpi;
+                ClientSize=new Size(490,103);
+                StartPosition=FormStartPosition.CenterScreen;
+                FormBorderStyle=FormBorderStyle.FixedDialog;
+                MaximizeBox=false;
+                ShowInTaskbar=true;
+
+                var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Padding=new Padding(14)};
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute,39));
+                layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                layout.Controls.Add(step,0,0);
+                var body=new Panel {Dock=DockStyle.Fill};
+                body.Controls.Add(bar);
+                body.Controls.Add(error);
+                layout.Controls.Add(body,0,1);
+                layout.Controls.Add(close,0,2);
+                close.Click+=(sender,e)=>Close();
+                Controls.Add(layout);
+            }
+
+            public void ShowStep(string text) {
+                if(!IsDisposed)step.Text=text;
+            }
+            public void Finish() {
+                installing=false;
+                Close();
+            }
+            public void ShowError(string message) {
+                installing=false;
+                step.Text="Не удалось установить обновление.";
+                error.Text=message;
+                ClientSize=new Size(ClientSize.Width,ClientSize.Height+(int)(100*CurrentAutoScaleDimensions.Height/96f));
+                bar.Visible=false;
+                error.Visible=true;
+                close.Visible=true;
+                AcceptButton=close;
+                close.Focus();
+            }
+            protected override void OnFormClosing(FormClosingEventArgs e) {
+                if(installing&&e.CloseReason==CloseReason.UserClosing)e.Cancel=true;
+                base.OnFormClosing(e);
+            }
         }
     }
 }

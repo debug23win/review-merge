@@ -169,9 +169,9 @@ def test_stage_and_numbers_shared_by_documentation_kinds():
     report = load_workbook(target, data_only=True)
     for name in ('СВОД', 'Стат. по типам', 'Стат. по зам.', 'Итоги работы'):
         sheet = report[name]
-        assert sheet['A2'].value == 'Этап 2 ВСМ-1'
+        assert sheet['A2'].value == ('По состоянию на 17:00 04.10.2026' if name == 'СВОД' else 'Этап 2 ВСМ-1')
         labels = [cell.value for cell in sheet['A'] if str(cell.value).startswith('Этап ')]
-        assert set(labels) == {'Этап 2 ВСМ-1', 'Этап 2'}, (name, labels)
+        assert set(labels) == ({'Этап 2'} if name == 'СВОД' else {'Этап 2 ВСМ-1', 'Этап 2'}), (name, labels)
     assert report['СВОД']['F8'].value == report['СВОД']['J8'].value == 2
     assert report['Итоги работы']['D6'].value == report['Итоги работы']['F6'].value == 1
 
