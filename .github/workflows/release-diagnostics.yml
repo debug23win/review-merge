@@ -26,8 +26,8 @@ jobs:
               Select-Object -ExpandProperty ThreatName) -join ', '
           }
 
-          $root = Join-Path $env:RUNNER_TEMP 'review-merge-av-scan'
-          New-Item -ItemType Directory -Path $root | Out-Null
+          $root = Join-Path $env:USERPROFILE 'Downloads\review-merge-av-scan'
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
           $service = Get-Service -Name WinDefend -ErrorAction SilentlyContinue
           $status = Get-MpComputerStatus -ErrorAction SilentlyContinue
           if ($status -and $status.AntivirusEnabled -and $service.Status -eq 'Running') {
@@ -35,6 +35,18 @@ jobs:
             catch { Report 'Defender signature update' ($_.Exception.Message) }
             $status = Get-MpComputerStatus -ErrorAction SilentlyContinue
           }
+          if ($status.AntivirusEnabled -and !$status.RealTimeProtectionEnabled) {
+            try {
+              Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
+              for ($attempt = 0; $attempt -lt 5; $attempt++) {
+                $status = Get-MpComputerStatus -ErrorAction SilentlyContinue
+                if ($status.RealTimeProtectionEnabled) { break }
+                Start-Sleep -Seconds 2
+              }
+            } catch { Report 'Enable on-access protection' $_.Exception.Message }
+          }
+          $preferences = Get-MpPreference -ErrorAction SilentlyContinue
+          Report 'Defender cloud policy' ("MAPS {0}; block at first sight disabled {1}" -f $preferences.MAPSReporting, $preferences.DisableBlockAtFirstSeen)
           Report 'Defender on runner' ("WinDefend {0}; antivirus {1}; real-time {2}; engine {3}; signatures {4}; updated {5}" -f $service.Status, $status.AntivirusEnabled, $status.RealTimeProtectionEnabled, $status.AMEngineVersion, $status.AntivirusSignatureVersion, $status.AntivirusSignatureLastUpdated)
           $platform = Get-ChildItem -LiteralPath (Join-Path $env:ProgramData 'Microsoft\Windows Defender\Platform') -Directory -ErrorAction SilentlyContinue |
             Sort-Object -Property LastWriteTime -Descending |
