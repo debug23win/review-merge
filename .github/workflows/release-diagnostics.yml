@@ -1,4 +1,4 @@
-name: Check the published v2.1.14 Windows package
+name: Check the published v2.1.15 Windows package
 on:
   push:
     branches: [codex/release-2.1.10-diagnostics]
@@ -68,7 +68,7 @@ jobs:
             Report "$tag Defender $kind" "Exit $code. Detections $($hits.Count). $names $details"
           }
 
-          foreach ($tag in @('v2.1.14')) {
+          foreach ($tag in @('v2.1.15')) {
             $folder = Join-Path $root $tag
             New-Item -ItemType Directory -Path $folder | Out-Null
             $package = Join-Path $folder 'review-merge-windows.zip'
@@ -89,6 +89,8 @@ jobs:
               $files = @(Get-ChildItem -LiteralPath (Join-Path $folder 'files') -Filter '*.exe' -File)
               if ($files.Count -ne 1) { throw "Unexpected executables in $tag." }
               $exe = $files[0].FullName
+              $actual = [version][Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion
+              if ($actual.ToString(3) -ne $tag.TrimStart('v')) { throw "Unexpected EXE version $actual for $tag." }
               $fileHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
               $signature = Get-AuthenticodeSignature -LiteralPath $exe
               Report "$tag provenance" "ZIP SHA-256 verified. EXE SHA-256 $fileHash. Authenticode $($signature.Status)."
