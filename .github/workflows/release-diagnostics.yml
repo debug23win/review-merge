@@ -41,6 +41,21 @@ jobs:
             Select-Object -First 1
           $scanner = if ($platform) { Join-Path $platform.FullName 'MpCmdRun.exe' } else { Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe' }
 
+          function Scan-File([string]$tag, [string]$kind, [string]$target) {
+            if (!(Test-Path -LiteralPath $scanner)) {
+              Report "$tag Defender $kind" 'Defender command-line scanner unavailable.'
+              return
+            }
+            # Scan contents even in directories excluded by the hosted runner.
+            $scan = & $scanner -Scan -ScanType 3 -File $target -DisableRemediation 2>&1
+            $code = $LASTEXITCODE
+            $details = ($scan | Out-String).Trim()
+            if ($details.Length -gt 1400) { $details = $details.Substring($details.Length - 1400) }
+            $hits = @(Get-Hits $tag)
+            $names = Get-ThreatNames $hits
+            Report "$tag Defender $kind" "Exit $code. Detections $($hits.Count). $names $details"
+          }
+
           foreach ($tag in @('v2.1.12', 'v2.1.13')) {
             $folder = Join-Path $root $tag
             New-Item -ItemType Directory -Path $folder | Out-Null
@@ -54,6 +69,10 @@ jobs:
               $expected = [regex]::Match($text, '^\s*([0-9A-Fa-f]{64})\s+review-merge-windows\.zip').Groups[1].Value
               $hash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash
               if (!$expected -or $hash -ne $expected) { throw "Published SHA-256 mismatch for $tag." }
+              Report "$tag ZIP provenance" "Verified ZIP SHA-256 $hash."
+              # Apply the Internet zone marker before reading the downloaded archive.
+              @('[ZoneTransfer]', 'ZoneId=3', "HostUrl=$url/review-merge-windows.zip") | Set-Content -LiteralPath $package -Stream Zone.Identifier -Encoding ASCII
+              Scan-File $tag 'ZIP' $package
               Expand-Archive -LiteralPath $package -DestinationPath (Join-Path $folder 'files')
               $files = @(Get-ChildItem -LiteralPath (Join-Path $folder 'files') -Filter '*.exe' -File)
               if ($files.Count -ne 1) { throw "Unexpected executables in $tag." }
@@ -62,19 +81,7 @@ jobs:
               $signature = Get-AuthenticodeSignature -LiteralPath $exe
               Report "$tag provenance" "ZIP SHA-256 verified. EXE SHA-256 $fileHash. Authenticode $($signature.Status)."
 
-              if (!(Test-Path -LiteralPath $scanner)) {
-                Report "$tag Defender scan" 'Defender command-line scanner unavailable.'
-                continue
-              }
-              # The scan-only option includes paths excluded by the hosted runner.
-              # The samples are inspected without execution.
-              $scan = & $scanner -Scan -ScanType 3 -File $exe -DisableRemediation 2>&1
-              $code = $LASTEXITCODE
-              $details = ($scan | Out-String).Trim()
-              if ($details.Length -gt 1400) { $details = $details.Substring($details.Length - 1400) }
-              $hits = @(Get-Hits $tag)
-              $names = Get-ThreatNames $hits
-              Report "$tag Defender scan" "Exit $code. Detections $($hits.Count). $names $details"
+              Scan-File $tag 'EXE' $exe
             } catch {
               $hits = @(Get-Hits $tag)
               $names = Get-ThreatNames $hits
