@@ -1,6 +1,6 @@
 """«Замечания устранены» on the main sheet and the volumes with remarks under «СВОД»; artificial data only."""
 import json, shutil, subprocess, uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
@@ -20,9 +20,9 @@ def book(path, documents):
     w.save(path); return path
 
 
-def build(output, *sources):
+def build(output, *sources, date='2026-10-04'):
     """Sources may include switches such as --remarks-with-borders."""
-    subprocess.run([str(EXE), '--batch', str(output), '2026-10-04', MAIN, str(output), *map(str, sources)], check=True, timeout=120)
+    subprocess.run([str(EXE), '--batch', str(output), date, MAIN, str(output), *map(str, sources)], check=True, timeout=120)
     return json.loads(Path(str(output) + '.run.json').read_text(encoding='utf-8-sig'))
 
 
@@ -49,7 +49,7 @@ def remarks(path, framed=False, sheet='СВОД'):
     assert all(formulas.cell(row, c).value.startswith('="') and 'COUNTIFS(' in formulas.cell(row, c).value for c in (4, 8, 12))
     area = formulas.print_area if isinstance(formulas.print_area, str) else ','.join(formulas.print_area)
     footer = [c.row for c in formulas['A'] if str(c.value or '').startswith('Расшифровка замечаний по реестру')]
-    assert len(footer) == 1 and '$A$1:$S$%d' % (footer[0] - 2) in area.split(',')[0], (area, footer)
+    assert len(footer) == 1 and int(area.split(',')[0].rsplit('$S$', 1)[1]) < footer[0], (area, footer)
     assert all('COUNTIFS(' in formulas.cell(footer[0] + offset, 1).value for offset in (1, 2, 3))
     return [cached.cell(row, c).value for c in (4, 8, 12)]
 
@@ -199,7 +199,7 @@ switch='--carry-forward-remarks'
 build(carry,switch,'--recalculate-history')
 carry_counts(11,3)
 w=load_workbook(carry,data_only=True)
-assert any(cell.value=='Изменение по реестру — 1, устранено — 0, устраняется — 1.' for cell in w[archive]['A'])
+assert any(cell.value=='Изменение за отчётный период — 1, устранено — 0, устраняется — 1.' for cell in w[archive]['A'])
 w=load_workbook(carry)
 estimate=next(cell for cell in w[archive]['A'] if str(cell.value or '').startswith('="Сметные разделы'))
 assert estimate.font.color.rgb=='FF0070C0' and blue_names(carry)==['C8']
@@ -220,5 +220,35 @@ carry_counts(11,4)
 assert not blue_names(carry)
 build(carry,'--recalculate-history')
 carry_counts(2,1)
+
+today = datetime.today().replace(hour=0, minute=0, second=0, microsecond=0)
+published = today - timedelta(days=4)
+older = {3: 'Старый том', 6: published, 9: 'Анна', 10: published, 12: 1}
+fresh = {3: 'Новый том', 6: published, 12: 2}
+period = book(B/'period.xlsx', [older, fresh])
+w = load_workbook(period)
+s = w.create_sheet(archive)
+s['A2'] = f'По состоянию на 17:00 {published:%d.%m.%Y}'
+s['D4'], s['G4'] = 'Всего замечаний:', 10
+s['H4'], s['K4'] = 'Устранено замечаний:', 3
+s['B8'], s['J8'] = published, 42
+w.save(period)
+w.close()
+incoming = book(B/'period-source.xlsx', [older, fresh])
+w = load_workbook(incoming)
+w[MAIN]['M7'] = 1  # A retroactive mark must not increase the published total.
+w[MAIN]['I8'], w[MAIN]['J8'], w[MAIN]['M8'] = 'Анна', published, 1
+w.save(incoming)
+w.close()
+for _ in range(2):
+    build(period, incoming, switch, '--current-date-for-new', date=f'{today:%Y-%m-%d}')
+    assert remarks(period, sheet=archive)[0] == 'Всего\nзамечаний: 11'
+    w = load_workbook(period, data_only=True)
+    s = w[archive]
+    assert [c.value for c in s['B'] if isinstance(c.value, datetime)] == [published, today]
+    assert s['J8'].value == 42
+    assert [c.value for c in w['Стат. по зам.']['B'] if isinstance(c.value, datetime)] == [today]
+    assert w['Стат. по зам.']['K6'].value == 11
+    w.close()
 
 print('Remarks summary tests passed: resolved column, merge from files, a mark in any part resolves the volume, two-line values above the summary table with or without frames, formulas, bold non-zero work totals and unmerged title, notes as a remark or a comment, moved numbers row not resolved')

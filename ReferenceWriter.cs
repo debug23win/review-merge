@@ -119,18 +119,21 @@ namespace ReviewMerge {
             layout.ReceivedTotalsMigrated=true;
         }
 
+        static readonly string[] LegacyReviewerLinks={LegacyReviewersSheet+"!",LegacyReviewersSheet+"'!",
+            LegacyReviewersSheet+"&apos;!","sheet=\""+LegacyReviewersSheet+"\"","sheet='"+LegacyReviewersSheet+"'","INDIRECT"};
+
         static bool CouldReadLegacyReviewers(string text) {
-            return text.IndexOf(LegacyReviewersSheet,StringComparison.OrdinalIgnoreCase)>=0||
-                text.IndexOf("INDIRECT",StringComparison.OrdinalIgnoreCase)>=0;
+            return LegacyReviewerLinks.Any(link=>text.IndexOf(link,StringComparison.OrdinalIgnoreCase)>=0);
         }
 
         static bool CouldReadLegacyReviewers(byte[] xml) {
             using(var reader=new StreamReader(new MemoryStream(xml),Encoding.UTF8,true)) {
                 var buffer=new char[32768];string tail="";int length;
+                int overlap=LegacyReviewerLinks.Max(link=>link.Length)-1;
                 while((length=reader.Read(buffer,0,buffer.Length))>0) {
                     string text=tail+new string(buffer,0,length);
                     if(CouldReadLegacyReviewers(text))return true;
-                    tail=text.Substring(Math.Max(0,text.Length-LegacyReviewersSheet.Length));
+                    tail=text.Substring(Math.Max(0,text.Length-overlap));
                 }
             }
             return false;

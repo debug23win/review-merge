@@ -39,7 +39,13 @@ namespace ReviewMerge {
     public sealed partial class XlsxWriter {
         string summaryTab;
         Regex retiredSummaryLinks;
-        readonly List<string[]> summaryNotes = new List<string[]>();
+        sealed class SummaryNote {
+            public string[] TextLines;
+            public List<XElement> Rows;
+        }
+        readonly List<SummaryNote> summaryNotes = new List<SummaryNote>();
+        const string PdSummaryTitle = "СВОДНАЯ ТАБЛИЦА ПО РЕЗУЛЬТАТАМ ПРОВЕРКИ ДОКУМЕНТАЦИИ";
+        const string PdSummaryExplanation = "Проверено — накопительно по датам и проверяющим; проверено за сутки — за указанный день.";
 
         void PrepareSummaryTab(string mainName) {
             var sheets = book.Root.Element(N + "sheets").Elements(N + "sheet").ToList();
@@ -120,7 +126,8 @@ namespace ReviewMerge {
         }
 
         void WriteRemarksBreakdown(Grid grid,List<string> merges,ref int row,DateTime asOf,List<VolumeRecord> remarked,
-            string criteria,string resolvedCriterion,string estimateRange,int heading,int body,int estimateStyle) {
+            string criteria,string resolvedCriterion,string estimateRange,int heading,int body,int estimateStyle,
+            RemarkTotals reported,string reportedTotal,string reportedResolved) {
             int closed = remarked.Count(v=>v.Resolved==1);
             int estimates = remarked.Count(v=>v.Estimate);
             int closedEstimates = remarked.Count(v=>v.Estimate&&v.Resolved==1);
@@ -149,13 +156,11 @@ namespace ReviewMerge {
             line("Техническая часть и прочие разделы",actual.Minus(estimate),all+"-"+estimateAll,done+"-"+estimateDone,body);
             line("Сметные разделы",estimate,estimateAll,estimateDone,estimateStyle);
             if(previousRemarks!=null) {
-                var previousActual=previousRemarks.Actual(options.NotesCount);
                 var previous=previousRemarks.Reported;
-                var offset=previous.Minus(previousActual);
                 line("Прежние итоги на "+previousRemarks.Date.ToString("dd.MM.yyyy",Inv),previous,null,null,body);
-                line("Изменение по реестру",actual.Minus(previousActual),RemarkOffset(all,-previousActual.Total),
-                    RemarkOffset(done,-previousActual.Resolved),body);
-                line("Итог с переносом",actual.Plus(offset),RemarkOffset(all,offset.Total),RemarkOffset(done,offset.Resolved),body);
+                line("Изменение за отчётный период",reported.Minus(previous),RemarkOffset(reportedTotal,-previous.Total),
+                    RemarkOffset(reportedResolved,-previous.Resolved),body);
+                line("Итог с переносом",reported,reportedTotal,reportedResolved,body);
             }
             add("Каждый проверенный том учитывается один раз. Сметные разделы определяются по графе «Наименование раздела» в реестре.",body,null);
             row=next;
@@ -166,12 +171,11 @@ namespace ReviewMerge {
             if (data == null) return;
             var rows = data.Elements(N + "row").ToList();
             string caption = Text(Value(At(previous,2,1)));
-            bool dated = caption.StartsWith("По состоянию на",StringComparison.OrdinalIgnoreCase);
             for (int i = 0; i < rows.Count; i++) {
                 foreach (var cell in rows[i].Elements(N + "c").Where(c => c.Element(N + "f") == null)) {
                     string text = Value(cell) as string;
                     if (text == null || !IsSummaryNote(text)) continue;
-                    var lines = new List<string>{dated ? text + " " + caption : text};
+                    var lines = new List<XElement>{rows[i]};
                     int col = Column((string)cell.Attribute("r"));
                     for (int j = i + 1; j < rows.Count && (int)rows[j].Attribute("r") == (int)rows[i].Attribute("r") + j - i; j++) {
                         var filled = rows[j].Elements(N + "c").Where(c => c.Element(N + "f") != null || Text(Value(c)) != "").Take(2).ToList();
@@ -179,11 +183,122 @@ namespace ReviewMerge {
                             filled[0].Element(N + "f") != null) break;
                         string continuation = Value(filled[0]) as string;
                         if (continuation == null || IsSummaryNote(continuation)) break;
-                        lines.Add(continuation);
+                        lines.Add(rows[j]);
                     }
-                    if (!summaryNotes.Any(block => block.SequenceEqual(lines))) summaryNotes.Add(lines.ToArray());
+                    var texts=lines.Select(row=>Text(Value(ReportCell(row,col)))).ToArray();
+                    if(options.Rd&&caption.StartsWith("По состоянию на",StringComparison.OrdinalIgnoreCase))texts[0]+=" "+caption;
+                    if (!summaryNotes.Any(block => block.TextLines.SequenceEqual(texts)))
+                        summaryNotes.Add(new SummaryNote{TextLines=texts,Rows=lines});
                 }
             }
+        }
+
+        XDocument PreviousReport(string name) {
+            string path=PathFor(name);
+            return path==null?null:Xml(path);
+        }
+
+        Dictionary<double,List<XElement>> ReadPublishedRows(XDocument previous,int first) {
+            var days=new Dictionary<double,List<XElement>>();
+            if(previous==null)return days;
+            List<XElement> day=null;
+            int next=first;
+            foreach(var row in previous.Root.Element(N+"sheetData").Elements(N+"row").Where(r=>(int)r.Attribute("r")>=first)) {
+                if((int)row.Attribute("r")!=next++)break;
+                object name=Value(ReportCell(row,2));
+                var date=XlsxReader.DateSerial(name);
+                if(date.HasValue) {
+                    day=new List<XElement>{row};
+                    days[date.Value]=day;
+                } else if(day!=null&&name is string&&Text(name)!="")day.Add(row);
+                else break;
+            }
+            return days;
+        }
+
+        static XElement ReportCell(XElement row,int column) {
+            return row.Elements(N+"c").FirstOrDefault(cell=>Column((string)cell.Attribute("r"))==column);
+        }
+
+        void CopyReportCells(Grid grid,int target,XElement source,int first,int last) {
+            foreach(var cell in source.Elements(N+"c")) {
+                int col=Column((string)cell.Attribute("r"));
+                if(col<first||col>last)continue;
+                var cache=cell.Element(N+"v");
+                if(cell.Element(N+"f")!=null&&(cache==null||cache.Value==""&&(string)cell.Attribute("t")!="str"))continue;
+                grid.Set(target,col,Value(cell),CellStyle(cell,bodyStyle));
+            }
+            double? height=(double?)source.Attribute("ht");
+            if(height.HasValue)grid.Heights[target]=height.Value;
+        }
+
+        void WritePdSummaryHeading(Grid grid,List<string> merges,XDocument previous,DateTime asOf,int title,int caption,int explanation) {
+            var previousTitleCell=At(previous,1,1);
+            string previousTitle=Text(Value(previousTitleCell));
+            bool layout=XlsxReader.Normal(Value(At(previous,5,2)))=="ДАТА / ПРОВЕРЯЮЩИЙ";
+            string text=string.IsNullOrWhiteSpace(options.SummaryTitle)?(layout&&previousTitle!=""?previousTitle:PdSummaryTitle):options.SummaryTitle.Trim();
+            text=text.Replace("\r\n","\n").Replace('\r','\n');
+            int priorStyle=CellStyle(previousTitleCell,title);
+            var alignment=styles.Root.Element(N+"cellXfs").Elements().ElementAt(priorStyle).Element(N+"alignment");
+            grid.Set(1,1,text,layout&&alignment!=null&&(string)alignment.Attribute("wrapText")=="1"?priorStyle:title);
+            int lines=text.Split('\n').Sum(line=>Math.Max(1,(int)Math.Ceiling(line.Length/120.0)));
+            var titleHeight=previousTitleCell==null?null:(double?)previousTitleCell.Parent.Attribute("ht");
+            grid.Heights[1]=Math.Max(titleHeight??32,19*lines+1);
+            merges.Add("A1:S1");
+            string prior=Text(Value(At(previous,2,1)));
+            string date=asOf.ToString("dd.MM.yyyy",Inv);
+            bool dated=SummaryCaptionDate(prior).HasValue;
+            grid.Set(2,1,dated?Regex.Replace(prior,@"\d{2}\.\d{2}\.\d{4}\s*$",date):"По состоянию на 17:00 "+date,
+                dated?StyleAt(previous,2,1,caption):caption);
+            grid.Heights[2]=(double?) (dated?At(previous,2,1).Parent.Attribute("ht"):null)??18;
+            merges.Add("A2:E2");
+            grid.Set(3,1,PdSummaryExplanation,layout?StyleAt(previous,3,1,explanation):explanation);
+            grid.Heights[3]=24;
+            merges.Add("A3:S3");
+        }
+
+        void WritePdSummaryFooter(Grid grid,ref int row,XDocument previous,List<Tuple<string,double,string>> reviewers,
+            int label,int entry) {
+            foreach(var block in summaryNotes) {
+                row++;
+                foreach(var line in block.Rows) {
+                    grid.Heights[row]=15;
+                    CopyReportCells(grid,row++,line,1,19);
+                }
+            }
+            if(reviewers.Count==0)return;
+            int previousHeader=previous==null?0:previous.Root.Element(N+"sheetData").Elements(N+"row")
+                .Where(r=>XlsxReader.Normal(Value(ReportCell(r,2))).TrimEnd(':')=="ПРОВЕРЯЮЩИЕ"&&
+                    XlsxReader.Normal(Value(ReportCell(r,3))).StartsWith("КОЛ-ВО КОРОБОВ",StringComparison.Ordinal))
+                .Select(r=>(int)r.Attribute("r")).FirstOrDefault();
+            var previousNames=new List<string>();
+            if(previousHeader>0) {
+                for(int r=previousHeader+1;;r++) {
+                    string name=Text(Value(At(previous,r,2)));
+                    if(name=="")break;
+                    previousNames.Add(name);
+                }
+            }
+            row++;
+            grid.Set(row,2,"Проверяющие:",StyleAt(previous,previousHeader,2,label));
+            grid.Set(row,3,"Кол-во коробов:",StyleAt(previous,previousHeader,3,label));
+            grid.Heights[row++]=15;
+            int first=row;
+            foreach(var reviewer in reviewers) {
+                string name=reviewer.Item1;
+                var matches=previousNames.Where(n=>Rules.SamePersonSpelling(n,name)).Take(2).ToList();
+                if(matches.Count==1)name=matches[0];
+                else {
+                    string initials=Rules.Initials(name);
+                    if(initials!="")name=Rules.Surname(name)+" "+string.Concat(initials.Select(c=>c+"."));
+                }
+                grid.Set(row,2,name,StyleAt(previous,previousHeader==0?0:previousHeader+1,2,entry));
+                grid.Set(row,3,reviewer.Item2,StyleAt(previous,previousHeader==0?0:previousHeader+1,3,entry),reviewer.Item3);
+                grid.Heights[row++]=15;
+            }
+            int last=row++-1;
+            grid.Set(row,3,reviewers.Sum(x=>x.Item2),label,"SUM(C"+first+":C"+last+")");
+            grid.Heights[row++]=15;
         }
         int? SingleStage(IEnumerable<object> values) {
             var stages = values.SelectMany(Rules.StageNumbers).Distinct().Take(2).ToList();
@@ -279,12 +394,12 @@ namespace ReviewMerge {
         }
         // Reports are outputs: their layout is rebuilt independently of the previous workbook.
         // The register and the reference sheet remain the sources of every calculation.
-        int RecreatedStyle(string color,bool bold,int format=0,bool gray=false,int size=12,bool table=true) {
+        int RecreatedStyle(string color,bool bold,int format=0,bool gray=false,int size=12,bool table=true,bool centeredTitle=false) {
             int style=ReportStyle(SummaryStylesBase,table?null:"none",table?null:"none",table?null:"none",table?null:"none",color:color,bold:bold,number:format,size:size);
-            string key="recreated|"+style+"|"+gray+"|"+table;int id;if(reportStyleCache.TryGetValue(key,out id))return id;
+            string key="recreated|"+style+"|"+gray+"|"+table+"|"+centeredTitle;int id;if(reportStyleCache.TryGetValue(key,out id))return id;
             var xfs=styles.Root.Element(N+"cellXfs");var xf=new XElement(xfs.Elements().ElementAt(style));
             xf.SetAttributeValue("fillId",gray?RecreatedGrayFill:0);xf.SetAttributeValue("applyFill",1);
-            var a=xf.Element(N+"alignment");a.SetAttributeValue("horizontal",table||size>=16?"center":"left");a.SetAttributeValue("wrapText",table?1:0);
+            var a=xf.Element(N+"alignment");a.SetAttributeValue("horizontal",table||size>=16||centeredTitle?"center":"left");a.SetAttributeValue("wrapText",table||centeredTitle?1:0);
             id=xfs.Elements().Count();xfs.Add(xf);xfs.SetAttributeValue("count",id+1);reportStyleCache[key]=id;return id;
         }
         // A differential style of conditional formatting: bold, or explicitly not bold; an equal one is reused.
@@ -311,10 +426,9 @@ namespace ReviewMerge {
             return lines<=1?0:lines*15+4;
         }
         int SummaryStylesBase,RecreatedGrayFill,RecreatedDecimal;
-        void WriteRecreatedReports(MergeResult result,List<double> calendar,DateTime asOf,List<double?> dates,List<int> issues,List<int[]> typeCounts,int stageNumber) {
+        void WriteRecreatedReports(MergeResult result,List<double> calendar,DateTime asOf,List<double?> dates,List<int> issues,List<int[]> typeCounts,int stageNumber,XDocument previous) {
             string stageLabel=StageLabel(stageNumber);
             var l=referenceLayout;int h=l.Helper,fl=Math.Max(7,result.Rows.Count+6),vl=Math.Max(7,l.Volumes.Count+6);
-            // Every day of the reports is calculated from the current data at every build.
             SummaryStylesBase=SummaryStyles()[0];var fills=styles.Root.Element(N+"fills");RecreatedGrayFill=fills.Elements().Count();
             fills.Add(new XElement(N+"fill",new XElement(N+"patternFill",new XAttribute("patternType","solid"),new XElement(N+"fgColor",new XAttribute("rgb","FFF2F2F2")),new XElement(N+"bgColor",new XAttribute("indexed",64)))));fills.SetAttributeValue("count",RecreatedGrayFill+1);
             var fmts=styles.Root.Element(N+"numFmts");RecreatedDecimal=Math.Max(164,fmts.Elements().Select(e=>(int)e.Attribute("numFmtId")).DefaultIfEmpty(163).Max()+1);
@@ -337,8 +451,22 @@ namespace ReviewMerge {
             // Membership is based on a fully checked volume anywhere in the history, not
             // activity on the selected day. Standalone IULs and incomplete volumes do not qualify.
             var people=l.Volumes.Where(v=>v.IsVolume&&v.Date.HasValue&&v.Date.Value>0).Select(v=>StatKeyOf(v.Who)).Where(n=>n!="").Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n=>n,StringComparer.CurrentCulture).ToList();
-            var days=calendar.Concat(l.Blocks.Where(b=>b.Date.HasValue).Select(b=>b.Date.Value)).Distinct().OrderBy(d=>d).ToList();if(days.Count==0)days.Add(asOf.ToOADate());
+            double reportDay=asOf.ToOADate();
+            bool currentOnly=options.CurrentDateForNewReviews&&!options.RecalculateHistory;
+            bool retainHistory=currentOnly||options.CarryForwardRemarks;
+            var calendarDays=calendar.Concat(l.Blocks.Where(b=>b.Date.HasValue).Select(b=>b.Date.Value)).Concat(new[]{reportDay}).Distinct().OrderBy(d=>d).ToList();
+            Func<Dictionary<double,List<XElement>>,List<double>> reportDays=history=> {
+                var earlier=history.Keys.Where(d=>d<reportDay);
+                if(currentOnly)return earlier.Concat(new[]{reportDay}).OrderBy(d=>d).ToList();
+                return retainHistory?calendarDays.Union(earlier).OrderBy(d=>d).ToList():calendarDays;
+            };
+            Func<Dictionary<double,List<XElement>>,double,List<XElement>> publishedRows=(history,day)=>
+                retainHistory&&day<reportDay&&history.ContainsKey(day)?history[day]:null;
+            Func<List<XElement>,List<string>> reviewersOnDay=published=>published==null?people:
+                published.Skip(1).Select(row=>Text(Value(ReportCell(row,2)))).ToList();
+            Tuple<double,string> carriedRemarkTotal=null;
             Func<int,double,string,string,bool,Tuple<double,string>> metric=(kind,serial,day,who,daily)=> {
+                if(kind==7&&carriedRemarkTotal!=null&&serial==reportDay&&who==""&&!daily)return carriedRemarkTotal;
                 Func<string,string> dateCriteria=d=>daily?d+","+day:d+",\">0\","+d+",\"<=\"&"+day;
                 string fwho=who==""?"":","+ff+","+exact(who),vwho=who==""?"":","+vf+","+exact(who);
                 Func<double?,bool> inDay=d=>d.HasValue&&(daily?d.Value==serial:d.Value>0&&d.Value<=serial);
@@ -375,17 +503,19 @@ namespace ReviewMerge {
             Action<Grid,int,int,int,string> colorCells=(g,r,from,to,color)=>{for(int c=from;c<=to;c++)if(g.Rows[r].ContainsKey(c))g.Rows[r][c].SetAttributeValue("s",ReportStyle((int?)g.Rows[r][c].Attribute("s")??plain,color:color));};
             Action<Grid,int,int,string,bool> group=(g,first,last,who,hidden)=>{if(last<first)return;for(int r=first;r<=last;r++)g.Templates[r]=new XElement(N+"row",new XAttribute("r",r),new XAttribute("outlineLevel",1),new XAttribute("hidden",hidden?1:0));};
             Func<double,List<string>> owners=day=>people.Where(w=>Enumerable.Range(0,result.Rows.Count).Any(i=>dates[i]==day&&string.Equals(StatKeyOfRaw(result.Rows[i].Values[8]),w,StringComparison.OrdinalIgnoreCase))||l.Volumes.Any(v=>v.Date==day&&string.Equals(StatKeyOf(v.Who),w,StringComparison.OrdinalIgnoreCase))||l.Completed.Any(b=>b.Value==day&&string.Equals(StatKeyOf(l.CompletedBy[b.Key]),w,StringComparison.OrdinalIgnoreCase))).ToList();
-            // Every date includes every reviewer: checked is cumulative, the daily block is not.
-            var main=new Grid();var mm=new List<string>();start(main,mm,"СВОДНАЯ ТАБЛИЦА ПО РЕЗУЛЬТАТАМ ПРОВЕРКИ ДОКУМЕНТАЦИИ",19);
-            main.Set(3,1,"Проверено — накопительно по датам и проверяющим; проверено за сутки — за указанный день.",heading);mm.Add("A3:S3");
+            var main=new Grid();var mm=new List<string>();
+            WritePdSummaryHeading(main,mm,previous,asOf,RecreatedStyle(black,true,size:14,table:false,centeredTitle:true),
+                RecreatedStyle(black,true,table:false),heading);
             // Row 4 holds the volumes with remarks; the table header takes rows 5-7, the dates start at row 8.
             const int top=5;
             for(int c=1;c<=3;c++){main.Set(top,c,new[]{"Этап","Дата / проверяющий","Время"}[c-1],header);mm.Add(MergeEngine.ExcelColumn(c)+top+":"+MergeEngine.ExcelColumn(c)+(top+2));}
             for(int b=0;b<4;b++){int c=4+4*b;string color=new[]{gold,green,red,blue}[b];int st=RecreatedStyle(color,true);main.Set(top,c,new[]{"Всего","Проверено","Осталось проверить","Проверено за сутки"}[b],st);mm.Add(MergeEngine.ExcelColumn(c)+top+":"+MergeEngine.ExcelColumn(c+3)+top);for(int j=0;j<2;j++){int p=c+2*j;main.Set(top+1,p,j==0?"коробов":"томов",st);mm.Add(MergeEngine.ExcelColumn(p)+(top+1)+":"+MergeEngine.ExcelColumn(p+1)+(top+1));main.Set(top+2,p,"Шт.",st);main.Set(top+2,p+1,"%",st);}}
             main.Heights[top]=32;main.Heights[top+1]=30;main.Heights[top+2]=26;int mr=top+3,di=0;
             // Reviewers of the last date of the report are expanded; earlier and future dates stay collapsed.
-            double open=days.Where(d=>d<=asOf.ToOADate()).DefaultIfEmpty(days[days.Count-1]).Max();
-            foreach(double serial in days){int summary=mr;bool gray=di++%2==1;var names=people;
+            var mainHistory=ReadPublishedRows(previous,top+3);
+            var mainDays=reportDays(mainHistory);
+            foreach(double serial in mainDays){int summary=mr;bool gray=di++%2==1;
+                var published=publishedRows(mainHistory,serial);var names=reviewersOnDay(published);
                 for(int n=-1;n<names.Count;n++){int r=mr++;bool summaryRow=n<0;string who=summaryRow?"":names[n],day=summaryRow?"$B"+r:"$B$"+summary;main.Set(r,2,summaryRow?(object)serial:who,RecreatedStyle(black,summaryRow,summaryRow?df:0,gray));if(NameHeight(who,201,false)>0)main.Heights[r]=NameHeight(who,201,false);main.Set(r,3,17.0/24,RecreatedStyle(black,summaryRow,20,gray));
                     for(int j=0;j<2;j++){double denominator=j==0?totalBoxes:summaryVolumeTotal;string denom=j==0?tb:summaryVolumeTotalFormula;int checkedKind=j==0?2:summaryVolumeKind;
                         pair(main,r,8+j*2,checkedKind,serial,day,who,false,summaryRow,gray,denominator,denom);pair(main,r,16+j*2,checkedKind,serial,day,who,true,summaryRow,gray,denominator,denom);
@@ -395,7 +525,8 @@ namespace ReviewMerge {
                             int c=12+j*2;main.Set(r,c,serial>asOf.ToOADate()?(object)"":remaining,RecreatedStyle(red,true,1,gray),"IF("+day+">"+cutoff+",\"\","+MergeEngine.ExcelColumn(4+j*2)+r+"-"+MergeEngine.ExcelColumn(8+j*2)+r+")");main.Set(r,c+1,serial>asOf.ToOADate()?(object)"":denominator>0?remaining/denominator*100:0,RecreatedStyle(red,true,RecreatedDecimal,gray,size:10),"IF("+day+">"+cutoff+",\"\",IFERROR("+MergeEngine.ExcelColumn(c)+r+"/("+denom+")*100,0))");
                         }else foreach(int c in new[]{4+j*2,5+j*2,12+j*2,13+j*2})main.Set(r,c,null,RecreatedStyle(black,false,0,gray));
                     }for(int b=0;b<4;b++)colorCells(main,r,4+b*4,7+b*4,new[]{gold,green,red,blue}[b]);
-                }group(main,summary+1,mr-1,"",serial!=open);if(names.Count>0&&serial!=open)main.Templates[summary]=new XElement(N+"row",new XAttribute("r",summary),new XAttribute("collapsed",1));
+                    if(published!=null)CopyReportCells(main,r,published[n+1],2,19);
+                }group(main,summary+1,mr-1,"",serial!=reportDay);if(names.Count>0&&serial!=reportDay)main.Templates[summary]=new XElement(N+"row",new XAttribute("r",summary),new XAttribute("collapsed",1));
             }
             // Percentages of the summary are italic, size 9; their colors, borders, fill and format stay.
             for(int r=top+3;r<mr;r++)for(int c=5;c<=19;c+=2){XElement cell;if(main.Rows.ContainsKey(r)&&main.Rows[r].TryGetValue(c,out cell))cell.SetAttributeValue("s",ReportStyle(CellStyle(cell,plain),size:9,italic:true));}
@@ -403,16 +534,36 @@ namespace ReviewMerge {
             // Volumes with remarks right above the table: checked up to the report date, resolved in «Замечания устранены», still being resolved.
             // Each is two lines of plain text over its block (Всего, Проверено, Осталось проверить), framed when the option says so.
             int printLast=mr-1;
-            {double cut=asOf.ToOADate();var remarked=l.Volumes.Where(v=>IsRemarkedVolume(v,cut)).ToList();
+            var reviewers=l.Completed.Where(box=>box.Value<=reportDay).Select(box=>l.CompletedBy[box.Key])
+                .GroupBy(StatKeyOf,StringComparer.OrdinalIgnoreCase)
+                .Select(grouped=>Tuple.Create(grouped.OrderByDescending(Rules.Fullness).First(),(double)grouped.Count(),
+                    metric(2,reportDay,cutoff,grouped.Key,false).Item2))
+                .OrderByDescending(x=>x.Item2).ThenBy(x=>x.Item1,StringComparer.CurrentCulture).ToList();
+            WritePdSummaryFooter(main,ref mr,previous,reviewers,RecreatedStyle(black,true,size:11,table:false),
+                RecreatedStyle(black,false,size:11,table:false));
+            {var remarked=l.Volumes.Where(v=>IsRemarkedVolume(v,reportDay)).ToList();
                 var snapshot=CountRemarkSnapshot(result,l.VolumeGroups,asOf,resolvedColumn>0);
                 var actual=snapshot.Actual(options.NotesCount);
-                var offset=previousRemarks==null?new RemarkTotals():previousRemarks.Reported.Minus(previousRemarks.Actual(options.NotesCount));
-                snapshot.Reported=actual.Plus(offset);
+                string criteria=vd+",\">0\","+vd+",\"<=\"&"+cutoff+","+isv+",1,"+vi+",1",resolvedCriterion=","+range(50,vl)+",1";
+                string all="COUNTIFS("+criteria+")",done="COUNTIFS("+criteria+resolvedCriterion+")";
+                snapshot.Reported=actual;
+                if(previousRemarks!=null) {
+                    // Count the newly checked remarked volumes in the reporting period. A repeated report
+                    // for the same day includes only changes made since the last build of that day.
+                    double previousDay=previousRemarks.Date.ToOADate();
+                    bool sameDay=previousDay==reportDay;
+                    double startDay=sameDay?previousDay-1:previousDay;
+                    int alreadyReported=sameDay?previousRemarks.Today(options.NotesCount).GetValueOrDefault():0;
+                    int totalOffset=previousRemarks.Reported.Total-alreadyReported;
+                    int resolvedOffset=previousRemarks.Reported.Resolved-previousRemarks.Actual(options.NotesCount).Resolved;
+                    snapshot.Reported=new RemarkTotals(remarked.Count(v=>v.Date.Value>startDay)+totalOffset,actual.Resolved+resolvedOffset);
+                    all=RemarkOffset("COUNTIFS("+criteria+","+vd+",\">"+startDay.ToString(Inv)+"\")",totalOffset);
+                    done=RemarkOffset(done,resolvedOffset);
+                    carriedRemarkTotal=Tuple.Create((double)snapshot.Reported.Total,all);
+                }
                 if(!snapshot.Reported.Valid)
                     throw new InvalidDataException("Перенос прошлых итогов даёт недопустимые значения замечаний. Проверьте итоги предыдущего свода.");
                 SaveRemarkSnapshot(snapshot);
-                string criteria=vd+",\">0\","+vd+",\"<=\"&"+cutoff+","+isv+",1,"+vi+",1",resolvedCriterion=","+range(50,vl)+",1";
-                string all=RemarkOffset("COUNTIFS("+criteria+")",offset.Total),done=RemarkOffset("COUNTIFS("+criteria+resolvedCriterion+")",offset.Resolved);
                 var boxes=new[]{Tuple.Create(4,"Всего\nзамечаний: ",gold,snapshot.Reported.Total,all),
                     Tuple.Create(8,"Устранено\nзамечаний: ",green,snapshot.Reported.Resolved,done),
                     Tuple.Create(12,"Устраняется\nзамечаний: ",red,snapshot.Reported.Open,all+"-("+done+")")};
@@ -422,15 +573,7 @@ namespace ReviewMerge {
                     for(int c=b.Item1;c<b.Item1+4;c++)main.Set(line,c,null,st);main.Set(line,b.Item1,b.Item2+b.Item4.ToString(Inv),st,Literal(parts[0])+"&CHAR(10)&"+Literal(parts[1])+"&("+b.Item5+")");mm.Add(MergeEngine.ExcelColumn(b.Item1)+line+":"+MergeEngine.ExcelColumn(b.Item1+3)+line);}
                 main.Heights[line]=34;
                 WriteRemarksBreakdown(main,mm,ref mr,asOf,remarked,criteria,resolvedCriterion,range(EstimateVolume,vl),heading,
-                    RecreatedStyle(black,false,table:false),RecreatedStyle(blue,false,table:false));
-            }
-            foreach (var block in summaryNotes) {
-                mr++;
-                foreach (string text in block) {
-                    main.Set(mr,1,text,heading);
-                    mm.Add("A"+mr+":S"+mr);
-                    mr++;
-                }
+                    RecreatedStyle(black,false,table:false),RecreatedStyle(blue,false,table:false),snapshot.Reported,all,done);
             }
             SaveReport(summaryTab,main,19,new[]{Col(1,1,10),Col(2,2,28),Col(3,3,10)}.Concat(Enumerable.Range(4,16).Select(c=>Col(c,c,c%2==1?7:11))),mm,new[]{"A1:S"+printLast});
             string[] typeNames={"Несоответствие наименования тома","Несоответствие шифра тома","Несоответствие количества страниц","Отсутствуют подписи или печати на титуле","Несоответствие контрольной суммы в ИУЛ","Отсутствуют подписи в таблице ИУЛ","Текстовые замечания в описи","Дополнительные текстовые замечания","Всего замечаний","Томов с любыми замечаниями"};
@@ -438,12 +581,14 @@ namespace ReviewMerge {
             foreach(bool types in new[]{true,false}){var g=new Grid();var merges=new List<string>();int width=types?22:16;string tab=types?"Стат. по типам":"Стат. по зам.";start(g,merges,types?"КОЛИЧЕСТВО ЗАМЕЧАНИЙ ПО ТИПАМ":"СТАТИСТИКА ПО ЗАМЕЧАНИЯМ",width);
                 g.Set(4,1,"Этап",header);g.Set(4,2,"Дата / проверяющий",header);merges.Add("A4:A5");merges.Add("B4:B5");string[] labels=types?typeNames:statNames;
                 for(int i=0;i<labels.Length;i++){int c=3+2*i;g.Set(4,c,labels[i],header);g.Set(5,c,"Шт.",header);g.Set(5,c+1,"%",header);merges.Add(MergeEngine.ExcelColumn(c)+"4:"+MergeEngine.ExcelColumn(c+1)+"4");}g.Heights[4]=92;g.Heights[5]=26;
-                int row=6,index=0;foreach(double serial in days){int summary=row;bool gray=index++%2==1;var names=people;for(int n=-1;n<names.Count;n++){int r=row++;bool sum=n<0;string who=sum?"":names[n],day=sum?"$B"+r:"$B$"+summary;g.Set(r,2,sum?(object)serial:who,RecreatedStyle(black,sum,sum?df:0,gray));if(NameHeight(who,201,false)>0)g.Heights[r]=NameHeight(who,201,false);
+                var history=ReadPublishedRows(PreviousReport(tab),6);
+                int row=6,index=0;foreach(double serial in reportDays(history)){int summary=row;bool gray=index++%2==1;var published=publishedRows(history,serial);var names=reviewersOnDay(published);for(int n=-1;n<names.Count;n++){int r=row++;bool sum=n<0;string who=sum?"":names[n],day=sum?"$B"+r:"$B$"+summary;g.Set(r,2,sum?(object)serial:who,RecreatedStyle(black,sum,sum?df:0,gray));if(NameHeight(who,201,false)>0)g.Heights[r]=NameHeight(who,201,false);
                     for(int i=0;i<labels.Length;i++){int c=3+2*i;bool daily=!sum||!types&&i>=5;int kind=types?(i<8?10+i:i==8?18:7):new[]{4,5,3,6,7,8,9}[i];double denominator=types?totalVolumes:i==2||i==4||i==6?totalVolumes:result.Documents;string denom=types||i==2||i==4||i==6?tv:"COUNTA("+range(11,fl)+")";
                         if(kind==18){double count=Enumerable.Range(10,8).Sum(k=>metric(k,serial,day,who,daily).Item1);g.Set(r,c,serial>asOf.ToOADate()?(object)"":count,RecreatedStyle(black,sum,1,gray),"IF("+day+">"+cutoff+",\"\","+string.Join("+",Enumerable.Range(0,8).Select(k=>MergeEngine.ExcelColumn(3+2*k)+r))+")");g.Set(r,c+1,serial>asOf.ToOADate()?(object)"":denominator>0?count/denominator*100:0,RecreatedStyle(black,sum,RecreatedDecimal,gray,size:10),"IF("+day+">"+cutoff+",\"\",IFERROR("+MergeEngine.ExcelColumn(c)+r+"/("+denom+")*100,0))");}
                         else pair(g,r,c,kind,serial,day,who,daily,sum,gray,denominator,denom);
                         if(!types)colorCells(g,r,c,c+1,i==0?gold:i<=2?green:i<=4?red:blue);
                     }
+                    if(published!=null)CopyReportCells(g,r,published[n+1],2,width);
                 }group(g,summary+1,row-1,"",true);if(names.Count>0)g.Templates[summary]=new XElement(N+"row",new XAttribute("r",summary),new XAttribute("collapsed",1));}
                 g.Set(6,1,stageLabel,plain);if(row>7)merges.Add("A6:A"+(row-1));TableEdges(g,4,row-1,width,Enumerable.Range(0,labels.Length).Select(i=>4+2*i),null,5);
                 if(!types)for(int c=3;c<=16;c++){colorCells(g,4,c,c,c<=4?gold:c<=8?green:c<=12?red:blue);colorCells(g,5,c,c,c<=4?gold:c<=8?green:c<=12?red:blue);}
@@ -455,6 +600,7 @@ namespace ReviewMerge {
                 SaveReport(tab,g,width,new[]{Col(1,1,10),Col(2,2,28)}.Concat(Enumerable.Range(3,width-2).Select(c=>Col(c,c,c%2==0?7:14))),merges,areas.ToArray());
             }
             // Reviewer matrix and its alternative grouped representation.
+            var days=reportDays(ReadPublishedRows(PreviousReport(PdfSettings.PdWork),7));
             var work=new Grid();var wm=new List<string>();int ww=4+people.Count*2;start(work,wm,"СВОДНАЯ ТАБЛИЦА ПО ИТОГАМ РАБОТЫ ПРОВЕРЯЮЩИХ",ww);
             // The title of the work totals is not merged: it starts in A1 and runs over the empty cells to the right.
             wm.Remove("A1:"+MergeEngine.ExcelColumn(ww)+"1");work.Rows[1][1].SetAttributeValue("s",LeftAligned(title));work.Set(4,1,"Этап",header);work.Set(4,2,"Дата",header);wm.Add("A4:A5");wm.Add("B4:B5");work.Set(6,1,stageLabel,plain);work.Set(6,2,"Всего",header);
