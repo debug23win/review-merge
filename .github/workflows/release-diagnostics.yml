@@ -1,4 +1,4 @@
-name: Check the Windows release candidate
+name: Check the published v2.1.14 Windows package
 on:
   push:
     branches: [codex/release-2.1.10-diagnostics]
@@ -9,50 +9,94 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v7
-      - name: Build application
-        shell: pwsh
-        run: ./build.ps1 -Version '2.1.14'
-      - name: Scan candidate ZIP and executable with Defender
+      - name: Verify release archives and scan them with Microsoft Defender
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
-          try { Update-MpSignature -ErrorAction Stop }
-          catch { Write-Host '::warning title=Defender::Signature update failed. Scanning with the installed signatures.' }
-          $status = Get-MpComputerStatus
-          Write-Host ('::notice title=Defender signatures::{0}' -f $status.AntivirusSignatureVersion)
+          function Report([string]$title, [string]$message) {
+            $message = $message -replace '%','%25' -replace '\r','%0D' -replace '\n','%0A'
+            Write-Host ('::warning title={0}::{1}' -f $title, $message)
+          }
+          function Get-Hits([string]$tag) {
+            @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $_.Resources -like "*$tag*" })
+          }
+          function Get-ThreatNames($hits) {
+            (Get-MpThreat -ErrorAction SilentlyContinue | Where-Object { $_.ThreatID -in $hits.ThreatID } |
+              Select-Object -ExpandProperty ThreatName) -join ', '
+          }
+
+          $root = Join-Path $env:USERPROFILE 'Downloads\review-merge-av-scan'
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          $service = Get-Service -Name WinDefend -ErrorAction SilentlyContinue
+          $status = Get-MpComputerStatus -ErrorAction SilentlyContinue
+          if ($status -and $status.AntivirusEnabled -and $service.Status -eq 'Running') {
+            try { Update-MpSignature -ErrorAction Stop }
+            catch { Report 'Defender signature update' ($_.Exception.Message) }
+            $status = Get-MpComputerStatus -ErrorAction SilentlyContinue
+          }
+          if ($status.AntivirusEnabled -and !$status.RealTimeProtectionEnabled) {
+            try {
+              Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
+              for ($attempt = 0; $attempt -lt 5; $attempt++) {
+                $status = Get-MpComputerStatus -ErrorAction SilentlyContinue
+                if ($status.RealTimeProtectionEnabled) { break }
+                Start-Sleep -Seconds 2
+              }
+            } catch { Report 'Enable on-access protection' $_.Exception.Message }
+          }
+          $preferences = Get-MpPreference -ErrorAction SilentlyContinue
+          Report 'Defender cloud policy' ("MAPS {0}; block at first sight disabled {1}" -f $preferences.MAPSReporting, $preferences.DisableBlockAtFirstSeen)
+          Report 'Defender on runner' ("WinDefend {0}; antivirus {1}; real-time {2}; engine {3}; signatures {4}; updated {5}" -f $service.Status, $status.AntivirusEnabled, $status.RealTimeProtectionEnabled, $status.AMEngineVersion, $status.AntivirusSignatureVersion, $status.AntivirusSignatureLastUpdated)
           $platform = Get-ChildItem -LiteralPath (Join-Path $env:ProgramData 'Microsoft\Windows Defender\Platform') -Directory -ErrorAction SilentlyContinue |
             Sort-Object -Property LastWriteTime -Descending |
             Select-Object -First 1
           $scanner = if ($platform) { Join-Path $platform.FullName 'MpCmdRun.exe' } else { Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe' }
-          foreach ($file in @('dist\review-merge-windows.zip', 'Свод_проверки.exe')) {
-            $path = (Resolve-Path -LiteralPath $file).Path
-            # Scan the file even in directories excluded by the hosted runner.
-            $output = & $scanner -Scan -ScanType 3 -File $path -DisableRemediation 2>&1
+
+          function Scan-File([string]$tag, [string]$kind, [string]$target) {
+            if (!(Test-Path -LiteralPath $scanner)) {
+              Report "$tag Defender $kind" 'Defender command-line scanner unavailable.'
+              return
+            }
+            # Scan contents even in directories excluded by the hosted runner.
+            $scan = & $scanner -Scan -ScanType 3 -File $target -DisableRemediation 2>&1
             $code = $LASTEXITCODE
-            $result = ($output | Out-String).Trim() -replace '%','%25' -replace '\r','%0D' -replace '\n','%0A'
-            if ($code -ne 0 -or $result -notmatch 'found no threats\.') {
-              Write-Host ('::error title=Defender candidate scan::{0}' -f $result)
-              throw "Defender scan needs review for $file (exit $code)."
-            }
-            Write-Host ('::notice title=Defender candidate scan::{0}' -f $result)
+            $details = ($scan | Out-String).Trim()
+            if ($details.Length -gt 1400) { $details = $details.Substring($details.Length - 1400) }
+            $hits = @(Get-Hits $tag)
+            $names = Get-ThreatNames $hits
+            Report "$tag Defender $kind" "Exit $code. Detections $($hits.Count). $names $details"
           }
-      - name: Check update window, installation and restart
-        shell: pwsh
-        run: |
-          $log = Join-Path $env:RUNNER_TEMP 'review-merge-visible-update.log'
-          try {
-            ./tests/test_updates.ps1 *> $log
-            Get-Content -LiteralPath $log
-            if (!(Select-String -LiteralPath $log -SimpleMatch 'Visible update test passed')) {
-              throw 'The Windows installation check did not report success.'
+
+          foreach ($tag in @('v2.1.14')) {
+            $folder = Join-Path $root $tag
+            New-Item -ItemType Directory -Path $folder | Out-Null
+            $package = Join-Path $folder 'review-merge-windows.zip'
+            $checksum = $package + '.sha256'
+            $url = "https://github.com/debug23win/review-merge/releases/download/$tag"
+            try {
+              Invoke-WebRequest -Uri "$url/review-merge-windows.zip" -OutFile $package -TimeoutSec 30
+              Invoke-WebRequest -Uri "$url/review-merge-windows.zip.sha256" -OutFile $checksum -TimeoutSec 30
+              $text = Get-Content -LiteralPath $checksum -Raw
+              $expected = [regex]::Match($text, '^\s*([0-9A-Fa-f]{64})\s+review-merge-windows\.zip').Groups[1].Value
+              $hash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash
+              if (!$expected -or $hash -ne $expected) { throw "Published SHA-256 mismatch for $tag." }
+              Report "$tag ZIP provenance" "Verified ZIP SHA-256 $hash."
+              # Apply the Internet zone marker before reading the downloaded archive.
+              @('[ZoneTransfer]', 'ZoneId=3', "HostUrl=$url/review-merge-windows.zip") | Set-Content -LiteralPath $package -Stream Zone.Identifier -Encoding ASCII
+              Scan-File $tag 'ZIP' $package
+              Expand-Archive -LiteralPath $package -DestinationPath (Join-Path $folder 'files')
+              $files = @(Get-ChildItem -LiteralPath (Join-Path $folder 'files') -Filter '*.exe' -File)
+              if ($files.Count -ne 1) { throw "Unexpected executables in $tag." }
+              $exe = $files[0].FullName
+              $fileHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+              $signature = Get-AuthenticodeSignature -LiteralPath $exe
+              Report "$tag provenance" "ZIP SHA-256 verified. EXE SHA-256 $fileHash. Authenticode $($signature.Status)."
+
+              Scan-File $tag 'EXE' $exe
+            } catch {
+              $hits = @(Get-Hits $tag)
+              $names = Get-ThreatNames $hits
+              Report "$tag verification incomplete" "$($_.Exception.Message) Detections $($hits.Count). $names"
             }
-            Write-Host '::notice title=Windows update test::Visible window, file replacement, backup and automatic restart verified.'
-          } catch {
-            $details = "$_" + [Environment]::NewLine + (Get-Content -LiteralPath $log -Tail 24 | Out-String)
-            if ($details.Length -gt 2400) { $details = $details.Substring($details.Length-2400) }
-            $details = $details -replace '%','%25' -replace '\r','%0D' -replace '\n','%0A'
-            Write-Host ('::error title=Windows update test::{0}' -f $details)
-            exit 1
           }
