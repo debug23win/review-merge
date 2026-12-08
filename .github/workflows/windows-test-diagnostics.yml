@@ -1,4 +1,4 @@
-name: Diagnose v2.1.18 Windows test failure
+name: Verify v2.1.19 Windows settings
 on:
   push:
     branches: [codex/review-merge-v2.1.18-tests]
@@ -11,14 +11,12 @@ jobs:
       fail-fast: false
       matrix:
         tests:
-          - 'test_merge.py test_volume_number.py test_split_reports.py test_recreated_reports.py'
-          - 'test_pdf_report.py test_remarks_summary.py test_pd_recheck.py'
-          - 'test_dpi.py test_ui.py test_history.py test_rd.py test_report_width.ps1 test_updates.ps1'
+          - 'test_dpi.py test_ui.py'
     steps:
       - uses: actions/checkout@v7
       - name: Build and install test dependencies
         run: |
-          ./build.ps1 -Version 2.1.18
+          ./build.ps1 -Version 2.1.19
           python -m pip install openpyxl==3.1.5
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Report individual test outcomes
