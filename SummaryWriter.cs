@@ -326,7 +326,10 @@ namespace ReviewMerge {
                 g.Set(rn,h+EstimateFile,estimateFiles[i]?1:0,intStyle,
                     "IF(ISNUMBER(SEARCH("+Literal(EstimateSection)+","+MainCell(name,"B",mr)+")),1,0)");
                 string normal=MergeEngine.ExcelColumn(h+30)+rn,item=MergeEngine.ExcelColumn(h+48)+rn,kindRef=MergeEngine.ExcelColumn(h+8)+rn;
-                g.Set(rn,h+30,BoxNormal(row.Values[11]),bodyStyle,BoxNormalFormula(box));g.Set(rn,h+48,";"+Rules.Kind(row.Values[10])+"|",bodyStyle,"IF(TRIM("+kindRef+")=\"\",\";Не указан|\",\";\"&UPPER(TRIM("+kindRef+"))&\"|\")");
+                g.Set(rn,h+30,BoxNormal(row.Values[11]),bodyStyle,BoxNormalFormula(box));
+                string inferredKind=Literal(";"+Rules.Kind(Rules.BoxKind(null,row.Values[2]))+"|");
+                g.Set(rn,h+48,";"+Rules.Kind(Rules.BoxKind(row.Values[10],row.Values[2]))+"|",bodyStyle,
+                    "IF(TRIM("+kindRef+")=\"\","+inferredKind+",\";\"&UPPER(TRIM("+kindRef+"))&\"|\")");
                 g.Set(rn,h+SavedBoxText,Rules.CleanName(row.Values[11]),bodyStyle);
                 string savedList=keys[i].Count==0?"":string.Concat(keys[i].Select(k=>"@"+k.Substring(k.IndexOf('|')+1)))+";";
                 g.Set(rn,h+SavedBoxList,savedList,bodyStyle);

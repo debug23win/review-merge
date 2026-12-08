@@ -62,7 +62,8 @@ namespace ReviewMerge {
         public bool CurrentDateForNewReviews, MatchSurnames, UpdateExistingReviews;
         public DateTime? NewReviewDate;
         public bool CountAllVolumes;
-        public bool CarryForwardRemarks;
+        public bool CarryForwardRemarks, CarryForwardReviews;
+        public DateTime? ReportReviewersSince;
         public bool LightweightSummary=true;
         public string SummarySheetName=SummaryTab.Archive;
         public string SummaryTitle;
@@ -206,7 +207,7 @@ namespace ReviewMerge {
             var volumeOf = new Dictionary<MergedRow, List<MergedRow>>();var keyOf = new Dictionary<MergedRow, string>();
             for (int i = 0; i < result.Rows.Count; i++) keyOf[result.Rows[i]] = result.VolumeKeys[i];
             foreach (var g in result.Rows.GroupBy(r => keyOf[r], StringComparer.Ordinal)) { var rows = g.ToList(); foreach (var r in rows) volumeOf[r] = rows; }
-            Func<MergedRow, List<string>> own = r => Rules.BoxKeys(r.Values[10], r.Values[11]);
+            Func<MergedRow, List<string>> own = Rules.BoxKeys;
             Func<MergedRow, bool> partOfVolume = r => volumeOf[r].Any(v => !Rules.IsUl(v.Values[2], v.Values[3]));
             var groups = new Dictionary<string, List<MergedRow>>(StringComparer.Ordinal);var order = new List<string>();
             foreach (var r in result.Rows) {

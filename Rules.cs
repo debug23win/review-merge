@@ -149,6 +149,16 @@ namespace ReviewMerge {
             bool valid; string k = Kind(kind);
             return ParseBoxes(box, out valid).Select(n => k + "|" + n).ToList();
         }
+        // An unchecked row may already have a box number and an explicit documentation kind in its filename.
+        internal static string BoxKind(object kind, object file) {
+            string explicitKind = Text(kind).Trim();
+            if (explicitKind != "") return explicitKind;
+            var match = Regex.Match(XlsxReader.Normal(file), @"^(?:РАЗДЕЛ|ПОДРАЗДЕЛ)\s+(ПД|ИИ|ДПТ)(?![\p{L}\p{N}])");
+            return match.Success ? match.Groups[1].Value : "";
+        }
+        internal static List<string> BoxKeys(MergedRow row) {
+            return BoxKeys(BoxKind(row.Values[10], row.Values[2]), row.Values[11]);
+        }
         // Several boxes of one record are kept as ";ПД|45;ПД|46;" so formulas can look for ";ПД|45;".
         public static string BoxList(IEnumerable<string> keys) { var list = keys.ToList(); return list.Count == 0 ? "" : ";" + string.Join(";", list) + ";"; }
         public static string BoxDisplay(string key) { int bar = key.IndexOf('|'); return bar < 0 ? key : key.Substring(bar + 1) + key.Substring(0, bar).ToLowerInvariant(); }

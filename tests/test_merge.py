@@ -35,7 +35,7 @@ def test_merge():
     result = temp/'result.xlsx'
     report = run(result, [ROOT/'tests/fixtures/Анна.xlsx', ROOT/'tests/fixtures/Борис.xlsx'])
     # The declined nonstandard mark «да» remains in the register, but is not a remark.
-    assert (report['Documents'], report['Reviewed'], report['WithIssues'], report['Boxes']) == (7, 6, 3, 3), report
+    assert (report['Documents'], report['Reviewed'], report['WithIssues'], report['Boxes']) == (7, 6, 3, 2), report
     assert report['Conflicts'] == 11 and report['Problems'] == 3, report
     with zipfile.ZipFile(result) as z:
         wb = ET.fromstring(z.read('xl/workbook.xml'))
@@ -155,9 +155,10 @@ def test_complete_boxes_and_reviewers():
     temp=run_root/uuid.uuid4().hex;temp.mkdir();source=temp/'boxes.xlsx'
     wb=load_workbook(ROOT/'tests/fixtures/Анна.xlsx');main=wb['Все загруженные файлы']
     main.delete_rows(7,main.max_row)
-    documents=[('Том А_фрагмент1','Анна',2,1),('Том А Фрагмент 2','Анна',2,1),('Том Б',None,None,1),('Том В_изм.1','Борис',3,2),('Том Г','Борис',4,2),('Том Д',None,None,None),('Том А-УЛ','Анна',2,1),('Том В-УЛ','Борис',3,2)]
+    documents=[('Том А_фрагмент1','Анна',2,1),('Том А Фрагмент 2','Анна',2,1),('Раздел ПД №2_Том Б',None,None,1),('Том В_изм.1','Борис',3,2),('Том Г','Борис',4,2),('Том Д',None,None,None),('Том А-УЛ','Анна',2,1),('Том В-УЛ','Борис',3,2)]
     for r,(file,who,day,box) in enumerate(documents,7):
         for c,value in {1:r-6,3:file,4:'pdf',8:f'{r:08X}',9:who,10:datetime(2026,10,day) if day else None,11:'ПД',12:box}.items():main.cell(r,c,value)
+    main['K9']=None
     main['J7']='02.10.2026';main['J7'].number_format='@'
     from openpyxl.utils.datetime import to_excel
     main['J8']=to_excel(datetime(2026,10,2));main['J8'].number_format='General'
@@ -169,8 +170,10 @@ def test_complete_boxes_and_reviewers():
     start=cached['Справка по томам'].cell(1,marker.column+3).value
     assert cached['Справка по томам'].cell(start,3).value==2
     assert cached['Справка по томам'].cell(start,4).value==1
-    assert cached['Справка по томам'].cell(start,6).value==datetime(2026,10,2)
-    assert cached['Справка по томам'].cell(start+1,6).value==datetime(2026,10,3)
+    assert cached['Справка по томам'].cell(start,6).value in (None,'')
+    assert cached['Справка по томам'].cell(start,7).value=='Проверен частично'
+    assert cached['Справка по томам'].cell(start,8).value in (None,'')
+    assert cached['Справка по томам'].cell(start+1,6).value==datetime(2026,10,4)
     names={summary.cell(r,1).value:r for r in range(51,54)}
     assert summary.cell(names['Анна'],2).value==1 and summary.cell(names['Борис'],2).value==2
     assert summary.cell(names['Анна'],5).value==3
@@ -184,7 +187,7 @@ def test_complete_boxes_and_reviewers():
     ref.cell(start,5,2);ref.cell(start+1,5,2);formulas.save(output)
     run(output,[source]);after=load_workbook(output,data_only=True)['Справка по томам']
     assert after.cell(start,5).value==2 and after.cell(start+1,5).value==2
-    assert after.cell(start,6).value==datetime(2026,10,2) and after.cell(start+1,6).value==datetime(2026,10,3)
+    assert after.cell(start,6).value in (None,'') and after.cell(start+1,6).value==datetime(2026,10,4)
     assert sum(c.value=='ReviewMerge.FirstDates.v3' for c in load_workbook(output)['Справка по томам'][1])==1
 
 def test_current_date_for_new_reviews():
@@ -306,8 +309,15 @@ def test_incomplete_boxes_and_standalone_iul():
     assert plain['IncompleteBoxes'][0].startswith('Короб 5пд: отмечено 2 из 5 строк') and plain['IncompleteBoxes'][1].startswith('Том без номера короба Том Д'),plain['IncompleteBoxes']
     assert filled['IncompleteBoxes']==[] and filled['FilledRows']==4 and filled['Reviewed']==9,filled
     for name,volumes,files in [('plain.xlsx',1,5),('filled.xlsx',5,9)]:
-        summary=load_workbook(temp/name,data_only=True)['Свод'];col=summary_column(summary,datetime(2026,10,4))
+        cached=load_workbook(temp/name,data_only=True)
+        summary=cached['Свод'];col=summary_column(summary,datetime(2026,10,4))
         assert summary.cell(38,col).value==volumes and summary.cell(37,col).value==files,(name,summary.cell(38,col).value,summary.cell(37,col).value)
+        ref=cached['Справка по томам']
+        box=next(r for r in ref.iter_rows(min_row=48,max_col=8,values_only=True) if r[:2]==('ПД',5))
+        if name=='plain.xlsx':
+            assert box[5] in (None,'') and box[6]=='Проверен частично',box
+        else:
+            assert box[5:8]==(datetime(2026,10,2),'Проверен','Анна'),box
     main=load_workbook(temp/'filled.xlsx',data_only=True)[MAIN]
     assert main['I8'].value=='Анна' and main['J8'].value==datetime(2026,10,2) and main['L8'].value==5
     assert main['I12'].value=='Анна' and main['L12'].value==5,'Remaining rows of the box are filled too'

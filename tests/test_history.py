@@ -73,4 +73,37 @@ reference = load_workbook(output, data_only=True)['Справка по тома�
 heads = {reference.cell(6, c).value: c for c in range(1, reference.max_column + 1) if reference.cell(6, c).value}
 volumes = [reference.cell(r, heads['Том (фрагменты и ИУЛ объединены)']).value for r in range(7, 20)]
 assert '№ 4' in volumes and '№ 5' in volumes and 'РАЗДЕЛ 4 КНИГА А' not in volumes and 'ТОМ 5' not in volumes, volumes
+
+# A reviewer active on the cutoff stays named. The cutoff groups only the report date.
+output = book(B/'reviewers-since.xlsx', [
+    {3:'Том А',9:'Анна',10:datetime(2026,10,1),12:1},
+    {3:'Том Б',9:'Василий',10:datetime(2026,10,2),12:2},
+    {3:'Том В',9:'Борис',10:datetime(2026,10,2),12:3},
+    {3:'Том Г',9:'Борис',10:datetime(2026,10,3),12:4},
+])
+build('2026-10-02')
+w = load_workbook(output)
+s = w['СВОД']
+published = next(c.row for c in s['B'] if c.value==datetime(2026,10,2))
+s.cell(published,8,42)
+w.save(output)
+w.close()
+build('2026-10-04', '--reviewers-since=2026-10-03', '--recalculate-history')
+w = load_workbook(output, data_only=True)
+summary = w['СВОД']
+for day in range(1,5):
+    date_row = next(c.row for c in summary['B'] if c.value==datetime(2026,10,day))
+    reviewers = {}
+    for row in summary.iter_rows(min_row=date_row+1,max_col=10,values_only=True):
+        if not isinstance(row[1],str) or not hasattr(row[2],'hour'):
+            break
+        reviewers[row[1]] = (row[7],row[9])
+    if day==4:
+        assert reviewers=={'Борис':(2,2),'Прочие':(2,2)},reviewers
+        assert (summary.cell(date_row,8).value,summary.cell(date_row,10).value)==(4,4)
+    else:
+        assert 'Прочие' not in reviewers and 'Анна' in reviewers,reviewers
+    if day==2:
+        assert summary.cell(date_row,8).value==42,'A published date before the cutoff changed'
+w.close()
 print('History tests passed: every day recalculated, late records on their own day, recalculation switch, volumes by number with their IUL and merge notes')

@@ -190,16 +190,35 @@ namespace ReviewMerge {
             return row.Elements(N+"c").FirstOrDefault(cell=>Column((string)cell.Attribute("r"))==column);
         }
 
+        void CopyReportCell(Grid grid,int row,int column,XElement cell) {
+            if(cell==null)return;
+            var cache=cell.Element(N+"v");
+            if(cell.Element(N+"f")!=null&&(cache==null||cache.Value==""&&(string)cell.Attribute("t")!="str"))return;
+            grid.Set(row,column,Value(cell),CellStyle(cell,bodyStyle));
+        }
+
         void CopyReportCells(Grid grid,int target,XElement source,int first,int last) {
             foreach(var cell in source.Elements(N+"c")) {
                 int col=Column((string)cell.Attribute("r"));
-                if(col<first||col>last)continue;
-                var cache=cell.Element(N+"v");
-                if(cell.Element(N+"f")!=null&&(cache==null||cache.Value==""&&(string)cell.Attribute("t")!="str"))continue;
-                grid.Set(target,col,Value(cell),CellStyle(cell,bodyStyle));
+                if(col>=first&&col<=last)CopyReportCell(grid,target,col,cell);
             }
             double? height=(double?)source.Attribute("ht");
             if(height.HasValue)grid.Heights[target]=height.Value;
+        }
+
+        Dictionary<Tuple<string,double>,XElement> ReadReviewerWorkHistory(XDocument previous) {
+            var history=new Dictionary<Tuple<string,double>,XElement>();
+            if(previous==null)return history;
+            var rows=previous.Root.Element(N+"sheetData").Elements(N+"row");
+            var details=rows.SkipWhile(r=>!Is(Text(Value(ReportCell(r,1))),"Альтернативное представление по проверяющим")).Skip(2);
+            string reviewer="";
+            foreach(var row in details) {
+                var label=Value(ReportCell(row,2));
+                var day=XlsxReader.DateSerial(label);
+                if(day.HasValue&&reviewer!="")history[Tuple.Create(reviewer,day.Value)]=row;
+                else if(!day.HasValue)reviewer=Text(label);
+            }
+            return history;
         }
 
         void WritePdSummaryHeading(Grid grid,List<string> merges,XDocument previous,DateTime asOf,int title,int caption,int explanation) {
@@ -408,7 +427,7 @@ namespace ReviewMerge {
             string fd=range(4,fl),vd=range(13,vl),fv=range(3,fl),vi=range(14,vl),fi=range(5,fl),isv=range(2,vl),ff=range(1,fl),vf=range(43,vl);
             string bd="'Справка по томам'!"+LocalRange(6,l.ManifestStart,l.ManifestEnd),bf="'Справка по томам'!"+LocalRange(8,l.ManifestStart,l.ManifestEnd);
             string cutoff="'Справка по томам'!$"+MergeEngine.ExcelColumn(h+1)+"$1";
-            Func<string,string> exact=s=>Literal(s.Replace("~","~~").Replace("*","~*").Replace("?","~?"));
+            Func<string,string> exact=s=>Literal(EscapeCriterion(s));
             double? plannedVolumes=l.ReceivedVolumes;
             double totalBoxes=l.ReceivedBoxes??l.BoxCount,totalVolumes=plannedVolumes??l.Volumes.Count(v=>v.IsVolume);
             string tb="IF(ISNUMBER('Справка по томам'!$B$1),'Справка по томам'!$B$1,"+RegisterBoxes()+")";
@@ -423,36 +442,48 @@ namespace ReviewMerge {
             var people=l.Volumes.Where(v=>v.IsVolume&&v.Date.HasValue&&v.Date.Value>0).Select(v=>StatKeyOf(v.Who)).Where(n=>n!="").Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n=>n,StringComparer.CurrentCulture).ToList();
             double reportDay=asOf.ToOADate();
             bool currentOnly=options.CurrentDateForNewReviews&&!options.RecalculateHistory;
-            bool retainHistory=currentOnly||options.CarryForwardRemarks;
+            double? reviewerCutoff=options.ReportReviewersSince.HasValue?(double?)options.ReportReviewersSince.Value.Date.ToOADate():null;
+            Func<double,bool> keepReviews=d=>d<reportDay&&(options.CarryForwardReviews||d<reviewerCutoff);
+            Func<double,bool> keepRemarks=d=>d<reportDay&&(options.CarryForwardRemarks||d<reviewerCutoff);
+            Func<double,bool> keepStatistics=d=>keepReviews(d)||keepRemarks(d);
             var calendarDays=calendar.Concat(l.Blocks.Where(b=>b.Date.HasValue).Select(b=>b.Date.Value)).Concat(new[]{reportDay}).Distinct().OrderBy(d=>d).ToList();
-            Func<Dictionary<double,List<XElement>>,List<double>> reportDays=history=> {
-                var earlier=history.Keys.Where(d=>d<reportDay);
-                if(currentOnly)return earlier.Concat(new[]{reportDay}).OrderBy(d=>d).ToList();
-                return retainHistory?calendarDays.Union(earlier).OrderBy(d=>d).ToList():calendarDays;
+            Func<Dictionary<double,List<XElement>>,Func<double,bool>,List<double>> reportDays=(history,keep)=> {
+                if(currentOnly)return history.Keys.Where(d=>d<reportDay).Concat(new[]{reportDay}).OrderBy(d=>d).ToList();
+                return calendarDays.Union(history.Keys.Where(keep)).OrderBy(d=>d).ToList();
             };
-            Func<Dictionary<double,List<XElement>>,double,List<XElement>> publishedRows=(history,day)=>
-                retainHistory&&day<reportDay&&history.ContainsKey(day)?history[day]:null;
+            Func<Dictionary<double,List<XElement>>,double,List<XElement>> publishedRows=(history,day)=> {
+                List<XElement> rows;
+                return day<reportDay&&history.TryGetValue(day,out rows)?rows:null;
+            };
             Func<List<XElement>,List<string>> reviewersOnDay=published=>published==null?people:
                 published.Skip(1).Select(row=>Text(Value(ReportCell(row,2)))).ToList();
+            int otherStart=7+l.NameTable.Count;
+            string otherKeys="'Справка по томам'!"+LocalRange(h+45,otherStart,otherStart+Math.Max(1,l.EarlierReviewerKeys.Count)-1);
+            string otherOwners="'Справка по томам'!"+LocalRange(h+46,otherStart,otherStart+Math.Max(1,l.EarlierBoxOwners.Count)-1);
             Tuple<double,string> carriedRemarkTotal=null;
             Func<int,double,string,string,bool,Tuple<double,string>> metric=(kind,serial,day,who,daily)=> {
                 if(kind==7&&carriedRemarkTotal!=null&&serial==reportDay&&who==""&&!daily)return carriedRemarkTotal;
                 Func<string,string> dateCriteria=d=>daily?d+","+day:d+",\">0\","+d+",\"<=\"&"+day;
-                string fwho=who==""?"":","+ff+","+exact(who),vwho=who==""?"":","+vf+","+exact(who);
+                bool grouped=who==OtherReviewersKey;
+                string criterion=grouped?otherKeys:exact(who);
+                string fwho=who==""?"":","+ff+","+criterion,vwho=who==""?"":","+vf+","+criterion;
+                Func<string,bool> matches=name=>who==""||(grouped?l.EarlierReviewerKeys.Contains(name):Is(name,who));
+                Func<string,string> countFormula=args=>grouped?"SUMPRODUCT(COUNTIFS("+args+"))":"COUNTIFS("+args+")";
                 Func<double?,bool> inDay=d=>d.HasValue&&(daily?d.Value==serial:d.Value>0&&d.Value<=serial);
-                Func<int,bool> file=i=>inDay(dates[i])&&(who==""||string.Equals(StatKeyOfRaw(result.Rows[i].Values[8]),who,StringComparison.OrdinalIgnoreCase));
-                Func<int,bool> dated=i=>inDay(l.Volumes[i].Date)&&(who==""||string.Equals(StatKeyOf(l.Volumes[i].Who),who,StringComparison.OrdinalIgnoreCase));
+                Func<int,bool> file=i=>inDay(dates[i])&&matches(StatKeyOfRaw(result.Rows[i].Values[8]));
+                Func<int,bool> dated=i=>inDay(l.Volumes[i].Date)&&matches(StatKeyOf(l.Volumes[i].Who));
                 Func<int,bool> volume=i=>l.Volumes[i].IsVolume&&dated(i);
                 if(kind==0)return Tuple.Create(totalBoxes,tb);if(kind==1)return Tuple.Create(summaryVolumeTotal,summaryVolumeTotalFormula);
                 if(kind==2){
                     var raw=l.Names.Values.Concat(l.People.Values).Where(n=>string.Equals(StatKeyOf(n),who,StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();if(who!=""&&raw.Count==0)raw.Add(who);
-                    string formula=who==""?"COUNTIFS("+dateCriteria(bd)+")":"SUM("+string.Join(",",raw.Select(n=>"COUNTIFS("+dateCriteria(bd)+","+bf+","+exact(n)+")"))+")";
-                    double count=l.Completed.Count(p=>inDay(p.Value)&&(who==""||string.Equals(StatKeyOf(l.CompletedBy[p.Key]),who,StringComparison.OrdinalIgnoreCase)));return Tuple.Create(count,formula);
+                    string formula=grouped?countFormula(dateCriteria(bd)+","+bf+","+otherOwners):who==""?countFormula(dateCriteria(bd)):
+                        "SUM("+string.Join(",",raw.Select(n=>countFormula(dateCriteria(bd)+","+bf+","+exact(n))))+")";
+                    double count=l.Completed.Count(p=>inDay(p.Value)&&matches(StatKeyOf(l.CompletedBy[p.Key])));return Tuple.Create(count,formula);
                 }
                 if(kind==3||kind==7||kind==9||kind==BoxedVolumes){
                     string extra=kind==7?","+vi+",1":kind==BoxedVolumes?inBox:"";
                     double count=Enumerable.Range(0,l.Volumes.Count).Count(i=>volume(i)&&(kind!=7||l.Volumes[i].Issue==1)&&(kind!=BoxedVolumes||l.Volumes[i].Boxes.Count>0));
-                    return Tuple.Create(count,"COUNTIFS("+dateCriteria(vd)+","+isv+",1"+vwho+extra+")");
+                    return Tuple.Create(count,countFormula(dateCriteria(vd)+","+isv+",1"+vwho+extra));
                 }
                 if(kind==4)return Tuple.Create((double)result.Documents,"COUNTA("+range(11,fl)+")");
                 if(kind==5||kind==6||kind==8){string extra=kind==6?","+fi+",1":"";return Tuple.Create((double)Enumerable.Range(0,result.Rows.Count).Count(i=>file(i)&&(kind!=6||issues[i]==1)),"COUNTIFS("+fv+",1,"+dateCriteria(fd)+fwho+extra+")");}
@@ -483,10 +514,17 @@ namespace ReviewMerge {
             main.Heights[top]=32;main.Heights[top+1]=30;main.Heights[top+2]=26;int mr=top+3,di=0;
             // Reviewers of the last date of the report are expanded; earlier and future dates stay collapsed.
             var mainHistory=ReadPublishedRows(previous,top+3);
-            var mainDays=reportDays(mainHistory);
+            var mainDays=reportDays(mainHistory,keepReviews);
             foreach(double serial in mainDays){int summary=mr;bool gray=di++%2==1;
-                var published=publishedRows(mainHistory,serial);var names=reviewersOnDay(published);
-                for(int n=-1;n<names.Count;n++){int r=mr++;bool summaryRow=n<0;string who=summaryRow?"":names[n],day=summaryRow?"$B"+r:"$B$"+summary;main.Set(r,2,summaryRow?(object)serial:who,RecreatedStyle(black,summaryRow,summaryRow?df:0,gray));if(NameHeight(who,201,false)>0)main.Heights[r]=NameHeight(who,201,false);main.Set(r,3,17.0/24,RecreatedStyle(black,summaryRow,20,gray));
+                var published=keepReviews(serial)?publishedRows(mainHistory,serial):null;
+                var names=reviewersOnDay(published);
+                if(serial==reportDay&&reviewerCutoff.HasValue) {
+                    names=people.Where(l.RecentReviewerKeys.Contains).ToList();
+                    if(l.EarlierReviewerKeys.Count>0)names.Add(OtherReviewersKey);
+                }
+                for(int n=-1;n<names.Count;n++){int r=mr++;bool summaryRow=n<0;string who=summaryRow?"":names[n],day=summaryRow?"$B"+r:"$B$"+summary;
+                    string displayedName=who==OtherReviewersKey?OtherReviewersLabel:who;
+                    main.Set(r,2,summaryRow?(object)serial:displayedName,RecreatedStyle(black,summaryRow,summaryRow?df:0,gray));if(NameHeight(displayedName,201,false)>0)main.Heights[r]=NameHeight(displayedName,201,false);main.Set(r,3,17.0/24,RecreatedStyle(black,summaryRow,20,gray));
                     for(int j=0;j<2;j++){double denominator=j==0?totalBoxes:summaryVolumeTotal;string denom=j==0?tb:summaryVolumeTotalFormula;int checkedKind=j==0?2:summaryVolumeKind;
                         pair(main,r,8+j*2,checkedKind,serial,day,who,false,summaryRow,gray,denominator,denom);pair(main,r,16+j*2,checkedKind,serial,day,who,true,summaryRow,gray,denominator,denom);
                         if(summaryRow){
@@ -505,8 +543,8 @@ namespace ReviewMerge {
             // Each is two lines of plain text over its block (Всего, Проверено, Осталось проверить), framed when the option says so.
             int printLast=mr-1;
             var reviewers=l.Completed.Where(box=>box.Value<=reportDay).Select(box=>l.CompletedBy[box.Key])
-                .GroupBy(StatKeyOf,StringComparer.OrdinalIgnoreCase)
-                .Select(grouped=>Tuple.Create(grouped.OrderByDescending(Rules.Fullness).First(),(double)grouped.Count(),
+                .GroupBy(name=>l.EarlierReviewerKeys.Contains(StatKeyOf(name))?OtherReviewersKey:StatKeyOf(name),StringComparer.OrdinalIgnoreCase)
+                .Select(grouped=>Tuple.Create(grouped.Key==OtherReviewersKey?OtherReviewersLabel:grouped.OrderByDescending(Rules.Fullness).First(),(double)grouped.Count(),
                     metric(2,reportDay,cutoff,grouped.Key,false).Item2))
                 .OrderByDescending(x=>x.Item2).ThenBy(x=>x.Item1,StringComparer.CurrentCulture).ToList();
             WritePdSummaryFooter(main,mr,previous,reviewers,RecreatedStyle(black,true,size:11,table:false),
@@ -550,13 +588,30 @@ namespace ReviewMerge {
                 g.Set(4,1,"Этап",header);g.Set(4,2,"Дата / проверяющий",header);merges.Add("A4:A5");merges.Add("B4:B5");string[] labels=types?typeNames:statNames;
                 for(int i=0;i<labels.Length;i++){int c=3+2*i;g.Set(4,c,labels[i],header);g.Set(5,c,"Шт.",header);g.Set(5,c+1,"%",header);merges.Add(MergeEngine.ExcelColumn(c)+"4:"+MergeEngine.ExcelColumn(c+1)+"4");}g.Heights[4]=92;g.Heights[5]=26;
                 var history=ReadPublishedRows(PreviousReport(tab),6);
-                int row=6,index=0;foreach(double serial in reportDays(history)){int summary=row;bool gray=index++%2==1;var published=publishedRows(history,serial);var names=reviewersOnDay(published);for(int n=-1;n<names.Count;n++){int r=row++;bool sum=n<0;string who=sum?"":names[n],day=sum?"$B"+r:"$B$"+summary;g.Set(r,2,sum?(object)serial:who,RecreatedStyle(black,sum,sum?df:0,gray));if(NameHeight(who,201,false)>0)g.Heights[r]=NameHeight(who,201,false);
+                var statDays=reportDays(history,types?keepRemarks:keepStatistics);
+                int row=6,index=0;foreach(double serial in statDays){int summary=row;bool gray=index++%2==1;
+                var published=publishedRows(history,serial);
+                bool reviewsPublished=!types&&keepReviews(serial)&&published!=null;
+                bool remarksPublished=keepRemarks(serial)&&published!=null;
+                var names=reviewersOnDay(reviewsPublished||types&&remarksPublished?published:null);
+                if(remarksPublished&&!reviewsPublished&&!types)
+                    names=names.Concat(reviewersOnDay(published)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                for(int n=-1;n<names.Count;n++){int r=row++;bool sum=n<0;string who=sum?"":names[n],day=sum?"$B"+r:"$B$"+summary;g.Set(r,2,sum?(object)serial:who,RecreatedStyle(black,sum,sum?df:0,gray));if(NameHeight(who,201,false)>0)g.Heights[r]=NameHeight(who,201,false);
                     for(int i=0;i<labels.Length;i++){int c=3+2*i;bool daily=!sum||!types&&i>=5;int kind=types?(i<8?10+i:i==8?18:7):new[]{4,5,3,6,7,8,9}[i];double denominator=types?totalVolumes:i==2||i==4||i==6?totalVolumes:result.Documents;string denom=types||i==2||i==4||i==6?tv:"COUNTA("+range(11,fl)+")";
                         if(kind==18){double count=Enumerable.Range(10,8).Sum(k=>metric(k,serial,day,who,daily).Item1);g.Set(r,c,serial>asOf.ToOADate()?(object)"":count,RecreatedStyle(black,sum,1,gray),"IF("+day+">"+cutoff+",\"\","+string.Join("+",Enumerable.Range(0,8).Select(k=>MergeEngine.ExcelColumn(3+2*k)+r))+")");g.Set(r,c+1,serial>asOf.ToOADate()?(object)"":denominator>0?count/denominator*100:0,RecreatedStyle(black,sum,RecreatedDecimal,gray,size:10),"IF("+day+">"+cutoff+",\"\",IFERROR("+MergeEngine.ExcelColumn(c)+r+"/("+denom+")*100,0))");}
                         else pair(g,r,c,kind,serial,day,who,daily,sum,gray,denominator,denom);
                         if(!types)colorCells(g,r,c,c+1,i==0?gold:i<=2?green:i<=4?red:blue);
                     }
-                    if(published!=null)CopyReportCells(g,r,published[n+1],2,width);
+                    if(reviewsPublished||remarksPublished) {
+                        var source=sum?published[0]:published.Skip(1).FirstOrDefault(old=>Is(Text(Value(ReportCell(old,2))),who));
+                        if(source!=null) {
+                            if(remarksPublished)CopyReportCells(g,r,source,types?3:9,types?width:12);
+                            if(reviewsPublished) {
+                                CopyReportCells(g,r,source,3,8);
+                                CopyReportCells(g,r,source,13,16);
+                            }
+                        }
+                    }
                 }group(g,summary+1,row-1,"",true);if(names.Count>0)g.Templates[summary]=new XElement(N+"row",new XAttribute("r",summary),new XAttribute("collapsed",1));}
                 g.Set(6,1,stageLabel,plain);if(row>7)merges.Add("A6:A"+(row-1));TableEdges(g,4,row-1,width,Enumerable.Range(0,labels.Length).Select(i=>4+2*i),null,5);
                 if(!types)for(int c=3;c<=16;c++){colorCells(g,4,c,c,c<=4?gold:c<=8?green:c<=12?red:blue);colorCells(g,5,c,c,c<=4?gold:c<=8?green:c<=12?red:blue);}
@@ -568,25 +623,59 @@ namespace ReviewMerge {
                 SaveReport(tab,g,width,new[]{Col(1,1,10),Col(2,2,28)}.Concat(Enumerable.Range(3,width-2).Select(c=>Col(c,c,c%2==0?7:14))),merges,areas.ToArray());
             }
             // Reviewer matrix and its alternative grouped representation.
-            var days=reportDays(ReadPublishedRows(PreviousReport(PdfSettings.PdWork),7));
-            var work=new Grid();var wm=new List<string>();int ww=4+people.Count*2;start(work,wm,"СВОДНАЯ ТАБЛИЦА ПО ИТОГАМ РАБОТЫ ПРОВЕРЯЮЩИХ",ww);
+            var priorWork=PreviousReport(PdfSettings.PdWork);
+            var workHistory=ReadPublishedRows(priorWork,7);
+            var days=reportDays(workHistory,keepStatistics);
+            var oldColumns=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+            if(workHistory.Keys.Any(keepReviews)) {
+                var oldHeader=priorWork.Root.Element(N+"sheetData").Elements(N+"row").FirstOrDefault(r=>(int)r.Attribute("r")==4);
+                if(oldHeader!=null)foreach(var cell in oldHeader.Elements(N+"c")) {
+                    int c=Column((string)cell.Attribute("r"));string name=Text(Value(cell));
+                    if(c>=3&&c%2==1&&name!="")oldColumns[Is(name,"ВСЕГО")?"":name]=c;
+                }
+            }
+            var workPeople=people.Concat(oldColumns.Keys.Where(name=>name!="")).Distinct(StringComparer.OrdinalIgnoreCase).Concat(new[]{""}).ToList();
+            var work=new Grid();var wm=new List<string>();int ww=2+workPeople.Count*2;start(work,wm,"СВОДНАЯ ТАБЛИЦА ПО ИТОГАМ РАБОТЫ ПРОВЕРЯЮЩИХ",ww);
             // The title of the work totals is not merged: it starts in A1 and runs over the empty cells to the right.
             wm.Remove("A1:"+MergeEngine.ExcelColumn(ww)+"1");work.Rows[1][1].SetAttributeValue("s",LeftAligned(title));work.Set(4,1,"Этап",header);work.Set(4,2,"Дата",header);wm.Add("A4:A5");wm.Add("B4:B5");work.Set(6,1,stageLabel,plain);work.Set(6,2,"Всего",header);
             // The final pair counts unique boxes/volumes directly, just like the dated summary.
             // It must not add box and volume units together or duplicate a shared box.
-            var workPeople=people.Concat(new[]{""}).ToList();
             for(int i=0;i<workPeople.Count;i++){int c=3+2*i;string who=workPeople[i];work.Set(4,c,who==""?"ВСЕГО":who,header);wm.Add(MergeEngine.ExcelColumn(c)+"4:"+MergeEngine.ExcelColumn(c+1)+"4");work.Set(5,c,"коробов",header);work.Set(5,c+1,"томов",header);for(int j=0;j<2;j++){var total=metric(2+j,asOf.ToOADate(),cutoff,who,false);set(work,6,c+j,total,green,total.Item1!=0,false);}}
-            for(int d=0;d<days.Count;d++){int r=7+d;double serial=days[d];bool gray=d%2==1;work.Set(r,2,serial,RecreatedStyle(black,false,df,gray));for(int i=0;i<workPeople.Count;i++)for(int j=0;j<2;j++){bool total=workPeople[i]=="",future=serial>asOf.ToOADate();var v=metric(2+j,serial,"$B"+r,workPeople[i],true);work.Set(r,3+2*i+j,future?(object)"":v.Item1,RecreatedStyle(total?green:black,!future&&v.Item1!=0,1,gray),"IF($B"+r+">"+cutoff+",\"\","+v.Item2+")");}}
+            for(int d=0;d<days.Count;d++) {
+                int r=7+d;double serial=days[d];bool gray=d%2==1;
+                work.Set(r,2,serial,RecreatedStyle(black,false,df,gray));
+                var published=keepReviews(serial)?publishedRows(workHistory,serial):null;
+                for(int i=0;i<workPeople.Count;i++)for(int j=0;j<2;j++) {
+                    string who=workPeople[i];int column=3+2*i+j;
+                    bool future=serial>reportDay;var v=metric(2+j,serial,"$B"+r,who,true);
+                    work.Set(r,column,future?(object)"":v.Item1,RecreatedStyle(who==""?green:black,!future&&v.Item1!=0,1,gray),"IF($B"+r+">"+cutoff+",\"\","+v.Item2+")");
+                    int oldColumn;
+                    if(published!=null&&oldColumns.TryGetValue(who,out oldColumn))
+                        CopyReportCell(work,r,column,ReportCell(published[0],oldColumn+j));
+                }
+            }
             // A long name (a full name of namesakes) wraps in its pair of columns: the header row grows to show it whole.
-            double headerHeight=people.Select(w=>NameHeight(w,2*(7*8.9+5),true)).DefaultIfEmpty(0).Max();if(headerHeight>0)work.Heights[4]=headerHeight;
+            double headerHeight=workPeople.Select(w=>NameHeight(w,2*(7*8.9+5),true)).DefaultIfEmpty(0).Max();if(headerHeight>0)work.Heights[4]=headerHeight;
             int matrixLast=6+days.Count;wm.Add("A6:A"+matrixLast);TableEdges(work,4,matrixLast,ww,null,Enumerable.Range(0,workPeople.Count).Select(i=>3+2*i));
             // A merged header carries its whole group's right edge, not the thin inner divider.
             for(int i=0;i<workPeople.Count;i++){var cell=work.Rows[4][3+2*i];cell.SetAttributeValue("s",ReportStyle((int)cell.Attribute("s"),right:i==workPeople.Count-1?"thick":"medium"));}
             var stage=work.Rows[6][1];stage.SetAttributeValue("s",ReportStyle((int)stage.Attribute("s"),bottom:"thick"));
             int alt=matrixLast+3;work.Set(alt,1,"Альтернативное представление по проверяющим",RecreatedStyle(black,true,table:false));wm.Add("A"+alt+":H"+alt);int ar=alt+1;
             string[] ah={"Этап","Проверяющий / дата","Проверено томов","Томов с замечаниями","Томов за день","Проверено файлов","Файлов без даты","Проверено коробов"};for(int c=1;c<=8;c++)work.Set(ar,c,ah[c-1],header);work.Heights[ar]=60;ar++;
-            foreach(string who in people){int summary=ar++;work.Set(summary,2,who,header);if(NameHeight(who,7*16+5,true)>0)work.Heights[summary]=NameHeight(who,7*16+5,true);int[] kinds={3,7,9,5,20,2};for(int k=0;k<6;k++)set(work,summary,k+3,metric(kinds[k],asOf.ToOADate(),cutoff,who,k==2),green,true,false);
-                foreach(double serial in days.Where(d=>owners(d).Contains(who))){int r=ar++;work.Set(r,2,serial,RecreatedStyle(black,false,df));for(int k=0;k<6;k++){var v=metric(kinds[k],serial,"$B"+r,who,true);work.Set(r,k+3,serial>asOf.ToOADate()?(object)"":v.Item1,RecreatedStyle(k==2?blue:black,false,1),"IF($B"+r+">"+cutoff+",\"\","+v.Item2+")");}}group(work,summary+1,ar-1,"",false);
+            var reviewerWorkHistory=ReadReviewerWorkHistory(priorWork);
+            var workReviewers=people.Concat(reviewerWorkHistory.Keys.Where(key=>keepStatistics(key.Item2)).Select(key=>key.Item1)).Distinct(StringComparer.OrdinalIgnoreCase);
+            foreach(string who in workReviewers){int summary=ar++;work.Set(summary,2,who,header);if(NameHeight(who,7*16+5,true)>0)work.Heights[summary]=NameHeight(who,7*16+5,true);int[] kinds={3,7,9,5,20,2};for(int k=0;k<6;k++)set(work,summary,k+3,metric(kinds[k],asOf.ToOADate(),cutoff,who,k==2),green,true,false);
+                foreach(double serial in days) {
+                    XElement published=null;
+                    if(keepStatistics(serial))reviewerWorkHistory.TryGetValue(Tuple.Create(who,serial),out published);
+                    if(published==null&&!owners(serial).Contains(who))continue;
+                    int r=ar++;work.Set(r,2,serial,RecreatedStyle(black,false,df));
+                    for(int k=0;k<6;k++) {
+                        var v=metric(kinds[k],serial,"$B"+r,who,true);
+                        work.Set(r,k+3,serial>reportDay?(object)"":v.Item1,RecreatedStyle(k==2?blue:black,false,1),"IF($B"+r+">"+cutoff+",\"\","+v.Item2+")");
+                        if(published!=null&&(k==1?keepRemarks(serial):keepReviews(serial)))CopyReportCell(work,r,k+3,ReportCell(published,k+3));
+                    }
+                }group(work,summary+1,ar-1,"",false);
             }work.Set(alt+2,1,stageLabel,plain);if(ar>alt+3)wm.Add("A"+(alt+2)+":A"+(ar-1));TableEdges(work,alt+1,ar-1,8);
             // Non-zero boxes and volumes of the first table are bold; the rules keep it so when Excel recalculates.
             string values="C6:"+MergeEngine.ExcelColumn(ww)+matrixLast;

@@ -54,11 +54,13 @@ class UiTest {
             using(var dialog=(Form)Activator.CreateInstance(type,new object[]{rd,archiveTitle})) {
                 dialog.Show(f);Pump();
                 var options=ControlsIn(dialog).OfType<CheckBox>().ToList();
-                if(options.Count!=(rd?3:8))errors.Add("settings flags count "+options.Count);
+                if(options.Count!=(rd?3:9))errors.Add("settings flags count "+options.Count);
                 foreach(var option in options) {
                     if(!option.Visible||!Inside(option)||option.Width<option.PreferredSize.Width)
                         errors.Add("settings flag clipped "+option.Text+" "+option.Bounds);
                 }
+                var cutoff=ControlsIn(dialog).OfType<DateTimePicker>().SingleOrDefault();
+                if(rd?cutoff!=null:cutoff==null||!cutoff.ShowCheckBox||!Inside(cutoff))errors.Add("invalid reviewer date filter");
                 var editor=ControlsIn(dialog).OfType<TextBox>().SingleOrDefault();
                 if(rd?editor!=null:editor==null||!editor.Multiline||!Inside(editor))errors.Add("invalid title editor");
                 if(!rd&&editor!=null&&editor.Text!="Архивный заголовок"+Environment.NewLine+"Вторая строка")errors.Add("title field was not filled");

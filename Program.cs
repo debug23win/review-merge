@@ -29,9 +29,9 @@ namespace ReviewMerge {
                 }
                 if (args.Length > 0 && args[0] == "--batch") {
                     // Options of the batch mode answer every question with "yes": --match-surnames merges people with one surname, --fill-incomplete fills the remaining rows of partly checked boxes.
-                    const string noLightweightSummary="--no-lightweight-summary", reportDateForNew="--report-date-for-new";
+                    const string noLightweightSummary="--no-lightweight-summary", reportDateForNew="--report-date-for-new", carryReviews="--carry-forward-reviews";
                     bool useReportDate=args.Contains(reportDateForNew);
-                    string[] switches={"--current-date-for-new","--match-surnames","--fill-incomplete","--convert-marks","--keep-legacy-columns","--keep-legacy-report","--remarks-with-borders","--remarks-without-borders","--recalculate-history","--rd","--notes-as-remarks","--notes-not-remarks","--update-existing-reviews","--count-all-volumes","--carry-forward-remarks",noLightweightSummary,reportDateForNew};
+                    string[] switches={"--current-date-for-new","--match-surnames","--fill-incomplete","--convert-marks","--keep-legacy-columns","--keep-legacy-report","--remarks-with-borders","--remarks-without-borders","--recalculate-history","--rd","--notes-as-remarks","--notes-not-remarks","--update-existing-reviews","--count-all-volumes","--carry-forward-remarks",noLightweightSummary,reportDateForNew,carryReviews};
                     var options=new MergeOptions{CurrentDateForNewReviews=useReportDate||args.Contains(switches[0]),MatchSurnames=args.Contains(switches[1]),KeepLegacyColumns=args.Contains(switches[4]),KeepLegacyReport=args.Contains(switches[5]),RemarksWithBorders=args.Contains(switches[6]),RecalculateHistory=args.Contains(switches[8]),Rd=args.Contains(switches[9]),UpdateExistingReviews=args.Contains(switches[12]),CountAllVolumes=args.Contains(switches[13])};
                     // «Примечание» as a remark: PD yes and RD no unless a switch says otherwise; --rd-base=файл.xlsx updates «Ведомость» from «База» (empty: no base).
                     if(args.Contains(switches[10]))options.NotesAsRemarks=true;if(args.Contains(switches[11]))options.NotesAsRemarks=false;
@@ -41,11 +41,14 @@ namespace ReviewMerge {
                     options.SummarySheetName=SummarySwitch(ref args);
                     options.SummaryTitle=SummarySwitch(ref args,"--summary-title=");
                     options.CarryForwardRemarks=args.Contains(switches[14]);
+                    options.CarryForwardReviews=args.Contains(carryReviews);
+                    string reviewersSince=SummarySwitch(ref args,"--reviewers-since=");
+                    if(reviewersSince!=null&&!options.Rd)options.ReportReviewersSince=InputDate(reviewersSince);
                     options.LightweightSummary=!args.Contains(noLightweightSummary);
                     options.Pdf=PdfSwitches(ref args);
                     args=args.Where(a=>!switches.Contains(a)).ToArray();
                     // Working documentation (--rd) may be built from the consolidated book alone: the reports are calculated again.
-                    if (args.Length < (options.Rd ? 4 : 5)) throw new ArgumentException("--batch результат.xlsx yyyy-MM-dd основной-лист файл1.xlsx [файл2.xlsx ...] [--rd] [--rd-base=база.xlsx] [--summary-sheet=имя] [--notes-as-remarks|--notes-not-remarks] [--current-date-for-new|--report-date-for-new] [--match-surnames] [--fill-incomplete] [--convert-marks] [--remarks-with-borders] [--recalculate-history] [--summary-title=текст] [--update-existing-reviews] [--count-all-volumes] [--carry-forward-remarks] [--no-lightweight-summary] [--pdf-paper=A4|A4-landscape|A3|A3-landscape] [--pdf-combined] [--pdf-name=…] [--pdf-name-summary=…] [--pdf-name-work=…]");
+                    if (args.Length < (options.Rd ? 4 : 5)) throw new ArgumentException("--batch результат.xlsx yyyy-MM-dd основной-лист файл1.xlsx [файл2.xlsx ...] [--rd] [--rd-base=база.xlsx] [--summary-sheet=имя] [--notes-as-remarks|--notes-not-remarks] [--current-date-for-new|--report-date-for-new] [--match-surnames] [--fill-incomplete] [--convert-marks] [--remarks-with-borders] [--recalculate-history] [--summary-title=текст] [--update-existing-reviews] [--count-all-volumes] [--carry-forward-remarks] [--carry-forward-reviews] [--reviewers-since=yyyy-MM-dd] [--no-lightweight-summary] [--pdf-paper=A4|A4-landscape|A3|A3-landscape] [--pdf-combined] [--pdf-name=…] [--pdf-name-summary=…] [--pdf-name-work=…]");
                     DateTime date = InputDate(args[2]);
                     if(useReportDate)options.NewReviewDate=date;
                     var sources = args.Skip(4).Select(a => InputFile(a, "проверяющего")).ToList();
@@ -353,6 +356,8 @@ namespace ReviewMerge {
             }
             options.SummarySheetName=summarySheetName.Text;
             options.CarryForwardRemarks=!rd&&UserSettings.GetFlag("CarryForwardRemarks",false);
+            options.CarryForwardReviews=!rd&&UserSettings.GetFlag("CarryForwardReviews",false);
+            if(!rd)options.ReportReviewersSince=UserSettings.GetDate("ReportReviewersSince");
             options.LightweightSummary=UserSettings.GetFlag("LightweightSummary",true);
             string titleSetting=rd?null:SummaryTitleSetting(destination);
             options.SummaryTitle=rd?null:WorkbookTitle(destination,titleSetting);
@@ -495,6 +500,7 @@ namespace ReviewMerge {
     sealed class BuildSettingsDialog : Form {
         readonly Dictionary<string,CheckBox> flags=new Dictionary<string,CheckBox>();
         readonly TextBox summaryTitle=new TextBox();
+        readonly DateTimePicker reviewersSince=new DateTimePicker();
         readonly ToolTip hints=new ToolTip();
         readonly bool rd;
         readonly string initialTitle;
@@ -503,7 +509,7 @@ namespace ReviewMerge {
             this.rd=rd;
             Text="Настройки сборки";Font=new Font("Segoe UI",10);
             AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
-            ClientSize=new Size(610,rd?215:475);MinimumSize=new Size(340,220);
+            ClientSize=new Size(610,rd?215:595);MinimumSize=new Size(340,220);
             StartPosition=FormStartPosition.CenterParent;ShowInTaskbar=false;MinimizeBox=false;
 
             var layout=new TableLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(14),ColumnCount=1,RowCount=2};
@@ -527,7 +533,22 @@ namespace ReviewMerge {
                 AddFlag(list,"CountAllVolumes","Считать все тома без учета коробов",false,
                     "В общем объёме и проверенных учитываются тома без номера короба. План по акту задаёт общий объём, если он заполнен.");
                 AddFlag(list,"CarryForwardRemarks","Переносить итоги замечаний",false,
-                    "Сохраняет опубликованные строки и прибавляет к прежним итогам изменения за отчётный период.");
+                    "Сохраняет опубликованные значения замечаний и прибавляет изменения за отчётный период.");
+                AddFlag(list,"CarryForwardReviews","Переносить итоги проверки",false,
+                    "Сохраняет опубликованные показатели по коробам, томам и файлам за прошлые даты.");
+                var dateLabel=new Label {Text="Включать в текущий отчёт проверяющих не ранее даты",AutoSize=true,Margin=new Padding(3,6,3,0)};
+                list.Controls.Add(dateLabel);
+                DateTime? savedDate=UserSettings.GetDate("ReportReviewersSince");
+                reviewersSince.Format=DateTimePickerFormat.Custom;
+                reviewersSince.CustomFormat="dd.MM.yyyy";
+                reviewersSince.ShowCheckBox=true;
+                reviewersSince.Value=savedDate??DateTime.Today;
+                reviewersSince.Checked=savedDate.HasValue;
+                reviewersSince.Width=156;
+                reviewersSince.Anchor=AnchorStyles.Left;
+                reviewersSince.AccessibleName=dateLabel.Text;
+                list.Controls.Add(reviewersSince);
+                hints.SetToolTip(reviewersSince,"Группирует проверяющих на дату отчёта. В «Прочие» входят те, чья последняя проверка была до выбранной даты.");
                 AddFlag(list,"RemarksWithBorders","Замечания над «СВОД» в рамках",false,null);
                 AddFlag(list,"LightweightSummary","Облегченный сводный xls",true,
                     "Сохраняет скрытые расчёты архивного листа «Проверяющие» как готовые значения, когда они используются только в архиве.");
@@ -565,6 +586,7 @@ namespace ReviewMerge {
 
         public void Save(string titleSetting) {
             var values=flags.ToDictionary(item=>item.Key,item=>(object)item.Value.Checked);
+            if(!rd)values["ReportReviewersSince"]=reviewersSince.Checked?reviewersSince.Value.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture):null;
             if(!rd&&summaryTitle.Text.Trim()!=initialTitle) {
                 string text=summaryTitle.Text.Trim();
                 values[titleSetting]=text==""?null:text;
@@ -601,6 +623,10 @@ namespace ReviewMerge {
             }
         }
         public static string GetText(string name){object value;return Load().TryGetValue(name,out value)?value as string:null;}
+        public static DateTime? GetDate(string name) {
+            DateTime date;
+            return DateTime.TryParseExact(GetText(name),"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out date)?(DateTime?)date:null;
+        }
         public static void SetText(string name,string value){var values=Load();values[name]=value;Save(values);}
         static Dictionary<string,object> Answers(Dictionary<string,object> values,string section){object map;return values.TryGetValue(section,out map)?map as Dictionary<string,object>??new Dictionary<string,object>():new Dictionary<string,object>();}
         public static string PairKey(string raw,string known){return Rules.NameKey(raw)+" = "+Rules.NameKey(known);}

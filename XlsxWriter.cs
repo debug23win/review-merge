@@ -174,7 +174,7 @@ namespace ReviewMerge {
                 int checked_=Text(r.Values[8])!=""?1:0;double? date=checked_==1?XlsxReader.DateSerial(r.Values[9]):null;
                 // «Примечание» (T) is a remark only when the option says so.
                 int issue=HasPdRemark(r,options.NotesCount)?1:0;
-                boxKeys.Add(Rules.BoxKeys(r.Values[10],r.Values[11]));dates.Add(date);issues.Add(issue);checkedFlags.Add(checked_);
+                boxKeys.Add(Rules.BoxKeys(r));dates.Add(date);issues.Add(issue);checkedFlags.Add(checked_);
             }
             for(int i=0;i<result.Rows.Count;i++){
                 token.ThrowIfCancellationRequested();int rn=rowNumbers[i];var row=result.Rows[i];XElement xmlrow;

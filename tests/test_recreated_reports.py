@@ -444,16 +444,16 @@ def test_reviewer_histories_and_global_totals():
         for column in range(3, 23, 2):
             assert_cached(book['Стат. по типам'], cached['Стат. по типам'], row, column, 0)
     # Boris checked two files of box 11 and Anna checked one. The box counts
-    # once for Boris on October 2, as does its two-part/ИУЛ volume. A standalone
-    # ИУЛ is never a volume. The two excluded dated-file reviewers add boxes
-    # to global totals, but have no completed volumes and no personal columns.
+    # once for Boris on October 2, after completing its two-part/ИУЛ volume.
+    # A standalone ИУЛ counts as a checked file. An unfinished volume blocks
+    # box 19, and the reviewer of the standalone ИУЛ in box 18 adds one box.
     daily = {
         1: {'Анна': (1, 1)},
         2: {'Борис': (2, 2)},
         3: {'Анна': (1, 1)},
         4: {},
     }
-    global_daily = {1: (1, 1), 2: (4, 2), 3: (1, 1), 4: (0, 0)}
+    global_daily = {1: (1, 1), 2: (3, 2), 3: (1, 1), 4: (0, 0)}
     cumulative = {name: [0, 0] for name in reviewers}
     global_cumulative = [0, 0]
     assert_remarks_row(summary, 7 + len(dates) * (len(reviewers) + 1))
@@ -461,8 +461,8 @@ def test_reviewer_histories_and_global_totals():
     assert sheet_xml(target, 'СВОД').find('s:dimension', NS).get('ref') == f'A1:S{summary.max_row}'
     footer = next(c.row for c in summary['B'] if c.value == 'Проверяющие:')
     assert summary.cell(footer, 3).value == 'Кол-во коробов:'
-    owners = {summary_values.cell(r, 2).value: summary_values.cell(r, 3).value for r in range(footer + 1, footer + 5)}
-    assert owners == {'Анна': 2, 'Борис': 2, 'Егоров': 1, 'Дьяков': 1}
+    owners = {summary_values.cell(r, 2).value: summary_values.cell(r, 3).value for r in range(footer + 1, footer + 4)}
+    assert owners == {'Анна': 2, 'Борис': 2, 'Дьяков': 1}
     seen = []
     for index, date in enumerate(dates):
         row = 8 + index * (len(reviewers) + 1)
@@ -530,9 +530,9 @@ def test_reviewer_histories_and_global_totals():
             assert bool(work.cell(6, column + kind).font.bold) == (expected[kind] != 0), (name, kind, expected[kind])
             if name == 'ВСЕГО':
                 assert all('"' + who + '"' not in formula for who in reviewers), formula
-    assert tuple(global_cumulative) == (6, 4)
+    assert tuple(global_cumulative) == (5, 4)
     assert sum(counts[0] for counts in cumulative.values()) == 4, (
-        'Global box count includes the two excluded reviewers; summing displayed columns is wrong')
+        'Global box count includes the standalone ИУЛ in box 18')
     assert tuple(cumulative['Анна']) == (2, 2)
     assert tuple(cumulative['Борис']) == (2, 2)
     # Source received totals remain independent of the reviewed global totals.
@@ -577,7 +577,7 @@ def test_preserve_plan_from_renamed_reference():
         assert (legacy['B1'].value, legacy['B2'].value) == (20, 100)
         assert (ref['B1'].value, ref['B2'].value) == (expected_boxes, 100)
         row = next(r for r in range(8, summary.max_row + 1) if summary.cell(r, 2).value == AS_OF)
-        assert tuple(summary.cell(row, c).value for c in (4, 6, 8, 10, 12, 14)) == (expected_boxes, 100, 6, 4, expected_boxes-6, 96)
+        assert tuple(summary.cell(row, c).value for c in (4, 6, 8, 10, 12, 14)) == (expected_boxes, 100, 5, 4, expected_boxes-5, 96)
         w.close()
 
         w = load_workbook(target)
@@ -712,11 +712,11 @@ def test_box_assignment_override_and_cancel():
         work = book['Итоги работы']
         columns = list(next(work.iter_rows(min_row=4, max_row=4, values_only=True)))
         totals = next(work.iter_rows(min_row=6, max_row=6, values_only=True))
-        assert (totals[columns.index('Анна')], totals[columns.index('Борис')], totals[columns.index('ВСЕГО')]) == (anna, boris, 6)
+        assert (totals[columns.index('Анна')], totals[columns.index('Борис')], totals[columns.index('ВСЕГО')]) == (anna, boris, 5)
         book.close()
 
     choose('override')
-    check('Анна', 1, 3, 1)
+    check('Анна', 2, 3, 1)
     choose('recommendation')
     check('Борис', 2, 2, 2)
     before = target.read_bytes()
@@ -856,14 +856,14 @@ def test_only_unqualified_reviewers():
     headers = assert_matrix_layout(target, book['Итоги работы'], set(), dates)
     assert headers == {'ВСЕГО': 3}
     assert_report_reviewers(book, set(), EXCLUDED_REVIEWERS | {'Анна', 'Борис', 'Вера'})
-    assert_cached(book['Итоги работы'], cached['Итоги работы'], 6, 3, 2)
+    assert_cached(book['Итоги работы'], cached['Итоги работы'], 6, 3, 1)
     assert_cached(book['Итоги работы'], cached['Итоги работы'], 6, 4, 0)
     summary = book['СВОД']
     assert_remarks_row(summary, 7 + len(dates))
     assert [summary.cell(row, 2).value for row in range(8, 8 + len(dates))] == dates
     assert not any(dim.outlineLevel for dim in summary.row_dimensions.values())
     as_of_row = 8 + dates.index(AS_OF)
-    assert_cached(summary, cached['СВОД'], as_of_row, 8, 2)
+    assert_cached(summary, cached['СВОД'], as_of_row, 8, 1)
     assert_cached(summary, cached['СВОД'], as_of_row, 10, 0)
     assert cached['Справка по томам']['A12'].value == 'Громов Григорий Григорьевич'
     book.close()

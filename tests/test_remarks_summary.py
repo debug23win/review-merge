@@ -227,7 +227,16 @@ s = w.create_sheet(archive)
 s['A2'] = f'По состоянию на 17:00 {published:%d.%m.%Y}'
 s['D4'], s['G4'] = 'Всего замечаний:', 10
 s['H4'], s['K4'] = 'Устранено замечаний:', 3
-s['B8'], s['J8'] = published, 42
+s['B8'], s['H8'], s['J8'] = published, 7, 42
+stats = w.create_sheet('Стат. по зам.')
+stats['B6'] = published
+stats['C6'], stats['E6'], stats['G6'] = 50, 42, 42
+stats['I6'], stats['K6'] = 8, 9
+types = w.create_sheet('Стат. по типам')
+types['B6'], types['C6'] = published, 7
+work = w.create_sheet('Итоги работы')
+work['C4'] = 'ВСЕГО'
+work['B7'], work['C7'], work['D7'] = published, 7, 42
 w.save(period)
 w.close()
 incoming = book(B/'period-source.xlsx', [older, fresh])
@@ -236,25 +245,50 @@ w[MAIN]['M7'] = 1  # A retroactive mark must not increase the published total.
 w[MAIN]['I8'], w[MAIN]['J8'], w[MAIN]['M8'] = 'Анна', published, 1
 w.save(incoming)
 w.close()
-dated = B/'report-date.xlsx'
-shutil.copy(period,dated)
 report_date = published + timedelta(days=2)
-build(dated, incoming, switch, '--report-date-for-new', date=f'{report_date:%Y-%m-%d}')
-assert remarks(dated, sheet=archive)[0] == 'Всего\nзамечаний: 11'
-with open(dated,'rb') as stream:
-    w = load_workbook(stream, data_only=True)
-    assert (w[MAIN]['J7'].value,w[MAIN]['J8'].value)==(published,report_date)
-    assert [c.value for c in w[archive]['B'] if isinstance(c.value,datetime)]==[published,report_date]
-    w.close()
+for keep_remarks in (False, True):
+    for keep_reviews in (False, True):
+        dated = B/f'report-date-{keep_remarks}-{keep_reviews}.xlsx'
+        shutil.copy(period,dated)
+        flags = ['--report-date-for-new']
+        if keep_remarks:
+            flags.append(switch)
+        if keep_reviews:
+            flags.append('--carry-forward-reviews')
+        build(dated, incoming, *flags, date=f'{report_date:%Y-%m-%d}')
+        assert remarks(dated, sheet=archive)[0] == f'Всего\nзамечаний: {11 if keep_remarks else 2}'
+        w = load_workbook(dated, data_only=True)
+        assert (w[MAIN]['J7'].value,w[MAIN]['J8'].value)==(published,report_date)
+        assert [c.value for c in w[archive]['B'] if isinstance(c.value,datetime)]==[published,report_date]
+        expected_checks = (7,42) if keep_reviews else (1,1)
+        assert (w[archive]['H8'].value,w[archive]['J8'].value)==expected_checks
+        work = w['Итоги работы']
+        total = next(c.column for c in work[4] if c.value=='ВСЕГО')
+        assert (work.cell(7,total).value,work.cell(7,total+1).value)==expected_checks
+        stats = w['Стат. по зам.']
+        assert tuple(stats[c].value for c in ('C6','E6','G6')) == ((50,42,42) if keep_reviews else (2,1,1))
+        assert (stats['I6'].value,stats['K6'].value)==((8,9) if keep_remarks else (1,1))
+        assert w['Стат. по типам']['C6'].value==(7 if keep_remarks else 1)
+        w.close()
+direct = B/'carry-with-source-dates.xlsx'
+shutil.copy(period,direct)
+build(direct, incoming, switch, date=f'{report_date:%Y-%m-%d}')
+w = load_workbook(direct, data_only=True)
+assert (w[archive]['H8'].value,w[archive]['J8'].value)==(2,2)
+assert w['Стат. по зам.']['G6'].value==2 and w['Стат. по зам.']['K6'].value==9
+w.close()
 for _ in range(2):
     build(period, incoming, switch, '--current-date-for-new', date=f'{today:%Y-%m-%d}')
     assert remarks(period, sheet=archive)[0] == 'Всего\nзамечаний: 11'
     w = load_workbook(period, data_only=True)
     s = w[archive]
     assert [c.value for c in s['B'] if isinstance(c.value, datetime)] == [published, today]
-    assert s['J8'].value == 42
-    assert [c.value for c in w['Стат. по зам.']['B'] if isinstance(c.value, datetime)] == [today]
-    assert w['Стат. по зам.']['K6'].value == 11
+    assert (s['H8'].value,s['J8'].value)==(1,1)
+    stats = w['Стат. по зам.']
+    assert [c.value for c in stats['B'] if isinstance(c.value, datetime)] == [published, today]
+    assert tuple(stats[c].value for c in ('C6','E6','G6','I6','K6')) == (2,1,1,8,9)
+    current = next(c.row for c in stats['B'] if c.value == today)
+    assert stats.cell(current,11).value == 11 and w['Стат. по типам']['C6'].value == 7
     w.close()
 
 print('Remarks summary tests passed: resolved column, merge from files, a mark in any part resolves the volume, two-line values above the summary table with or without frames, formulas, bold non-zero work totals and unmerged title, notes as a remark or a comment, moved numbers row not resolved')

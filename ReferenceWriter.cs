@@ -17,6 +17,7 @@ namespace ReviewMerge {
         const int AssignedBoxReviewer=51,AssignedBoxDate=52,SavedBoxText=53,SavedBoxList=54,
             EstimateFile=55,EstimateVolume=56,HelperWidth=57,MinSlots=7,SpareDays=2,SparePeople=2,SpareBoxes=3;
         const string EstimateSection="смет", EstimateVolumeHeader="Том сметного раздела";
+        const string OtherReviewersLabel="Прочие", OtherReviewersKey="\u001f";
         sealed class VolumeRecord {public string List="",Who,Raw="",Kind="";public List<string> Boxes=new List<string>();public double? Date;public int Issue,Resolved;public bool IsVolume=true,Estimate;}
         // One day of the reference sheet: box slots, the "boxes / volumes" total and the note column. A spare day gets a date when a new date appears in the main sheet.
         sealed class DayBlock {public double? Date;public int Start,Slots;public int Total{get{return Start+Slots;}}public int Note{get{return Start+Slots+1;}}}
@@ -48,6 +49,9 @@ namespace ReviewMerge {
             public readonly Dictionary<string,double?> Completed=new Dictionary<string,double?>();
             public readonly Dictionary<string,string> CompletedBy=new Dictionary<string,string>();
             public readonly List<VolumeRecord> BoxFiles=new List<VolumeRecord>();
+            public readonly HashSet<string> EarlierReviewerKeys=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public readonly HashSet<string> RecentReviewerKeys=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public readonly List<string> EarlierBoxOwners=new List<string>();
             public readonly Dictionary<string,BoxReviewer> AssignedBoxes=new Dictionary<string,BoxReviewer>(StringComparer.OrdinalIgnoreCase);
         }
         void ResolveBoxAssignments(MergeResult result,DateTime asOf,System.Threading.CancellationToken token) {
@@ -313,7 +317,18 @@ namespace ReviewMerge {
             var used=layout.Names.Values.Concat(options.KeepLegacyReport?Enumerable.Empty<string>():layout.People.Values).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             foreach(string who in used){string surname=Rules.Surname(who);layout.StatKeys[who]=surname==""||used.Count(o=>Rules.SurnameKey(o)==Rules.SurnameKey(who))>1?who:surname;}
             var keys=new List<List<string>>();
-            for(int i=0;i<result.Rows.Count;i++){string raw=Rules.CleanName(result.Rows[i].Values[8]),who;if(!layout.Names.TryGetValue(raw,out who))who=raw;var boxes=Rules.BoxKeys(result.Rows[i].Values[10],result.Rows[i].Values[11]);keys.Add(boxes);layout.BoxFiles.Add(new VolumeRecord{Boxes=boxes,List=Rules.BoxList(boxes),Who=who,Date=dates[i]});}
+            for(int i=0;i<result.Rows.Count;i++){string raw=Rules.CleanName(result.Rows[i].Values[8]),who;if(!layout.Names.TryGetValue(raw,out who))who=raw;var boxes=Rules.BoxKeys(result.Rows[i]);keys.Add(boxes);layout.BoxFiles.Add(new VolumeRecord{Boxes=boxes,List=Rules.BoxList(boxes),Who=who,Date=dates[i]});}
+            if(options.ReportReviewersSince.HasValue&&!options.KeepLegacyReport) {
+                double since=options.ReportReviewersSince.Value.Date.ToOADate(), cutoff=asOf.ToOADate();
+                var reviews=layout.BoxFiles.Where(file=>file.Date.HasValue&&file.Date.Value<=cutoff);
+                foreach(var person in reviews.GroupBy(file=>StatKeyOf(file.Who),StringComparer.OrdinalIgnoreCase)) {
+                    if(person.Any(file=>file.Date.Value>=since))layout.RecentReviewerKeys.Add(person.Key);
+                    else {
+                        layout.EarlierReviewerKeys.Add(person.Key);
+                        layout.EarlierBoxOwners.AddRange(person.Select(file=>file.Who).Distinct(StringComparer.OrdinalIgnoreCase));
+                    }
+                }
+            }
             // Volumes: date of the last part when every part is checked, reviewer of that part, the first filled kind and boxes.
             foreach(var g in Enumerable.Range(0,result.Rows.Count).GroupBy(i=>result.VolumeKeys[i],StringComparer.Ordinal)) {
                 var indices=g.ToList();double? d=indices.All(i=>dates[i].HasValue)?(double?)indices.Max(i=>dates[i].Value):null;int chosen=d.HasValue?indices.First(i=>dates[i]==d):indices[0];
@@ -372,6 +387,7 @@ namespace ReviewMerge {
             grid.Set(rn,h+27,day,bodyStyle,"IF(OR("+volumeRef+"=0,"+dRef+"=\"\","+whoRef+"=\"\"),\"\","+dayKey+")");
             grid.Set(rn,h+43,StatKeyOf(v.Who),bodyStyle,"IF("+rawRef+"=\"\",\"\",IFERROR(VLOOKUP("+Exact(rawRef)+","+names+",3,FALSE),"+rawRef+"))");
         }
+        static string EscapeCriterion(string text){return text.Replace("~","~~").Replace("*","~*").Replace("?","~?");}
         // A text used as a COUNTIF criterion or a lookup value matches itself only: ~ * ? are escaped.
         static string Exact(string text){return "SUBSTITUTE(SUBSTITUTE(SUBSTITUTE("+text+",\"~\",\"~~\"),\"*\",\"~*\"),\"?\",\"~?\")";}
         // The number of boxes named in the main sheet, kept live by the reference sheet.
@@ -406,7 +422,13 @@ namespace ReviewMerge {
             foreach(var row in calculations.Rows)foreach(var cell in row.Value.Where(c=>c.Key>=h&&c.Key<h+HelperWidth)){if(!g.Rows.ContainsKey(row.Key))g.Rows[row.Key]=new SortedDictionary<int,XElement>();g.Rows[row.Key][cell.Key]=new XElement(cell.Value);}
             g.Set(6,h+45,"Проверяющий в файлах",bodyStyle);g.Set(6,h+46,"Проверяющий в справке",bodyStyle);g.Set(6,h+47,"Фамилия в статистике",bodyStyle);g.Set(6,h+29,"Новый короб в учёте",bodyStyle);g.Set(6,h+44,"Ключ короба в учёте",bodyStyle);g.Set(6,h+26,"Запись дня для ячеек коробов",bodyStyle);g.Set(6,h+27,"Дата и проверяющий тома",bodyStyle);
             int n=7;foreach(var map in l.NameTable){g.Set(n,h+45,map.Key,bodyStyle);g.Set(n,h+46,map.Value,bodyStyle);g.Set(n++,h+47,StatKeyOf(map.Value),bodyStyle);}
-            int last=l.Volumes.Count+6;string dates=LocalRange(h+13,7,last),keys=LocalRange(h+39,7,last),display=LocalRange(h+41,7,last),slotKeys=LocalRange(h+26,7,last),dayKeys=LocalRange(h+27,7,last),isv=","+LocalRange(h+2,7,last)+",1";
+            // The criteria ranges for «Прочие» start after the regular lookup table.
+            int otherStart=n;
+            foreach(string key in l.EarlierReviewerKeys)g.Set(n++,h+45,EscapeCriterion(key),bodyStyle);
+            n=otherStart;
+            foreach(string owner in l.EarlierBoxOwners)g.Set(n++,h+46,EscapeCriterion(owner),bodyStyle);
+            int last=l.Volumes.Count+6;string volumeFlags=LocalRange(h+2,7,last);
+            string dates=LocalRange(h+13,7,last),keys=LocalRange(h+39,7,last),display=LocalRange(h+41,7,last),slotKeys=LocalRange(h+26,7,last),dayKeys=LocalRange(h+27,7,last),isv=","+volumeFlags+",1";
             // The first day of the previous sheet is the style template of every day.
             var first=l.OldBlocks.FirstOrDefault()??new DayBlock{Start=2,Slots=MinSlots};
             int label=StyleAt(old,12,1,bodyStyle),num=StyleAt(old,13,first.Total,intStyle),boxStyle=StyleAt(old,12,first.Start,bodyStyle),countStyle=StyleAt(old,13,first.Start,intStyle),head=StyleAt(old,9,first.Start,headStyle);
@@ -426,7 +448,8 @@ namespace ReviewMerge {
                 // A file belongs to every box of its list: ";ПД|45;ПД|46;" contains ";ПД|45;".
                 string k=a+"&\"|\"&UPPER($B"+row+"&\"\")",inList="ISNUMBER(SEARCH(\";\"&"+k+"&\";\","+fileKeys+"))",volumeCriteria="\"*;\"&"+k+"&\";*\"";
                 Func<string,string> live=f=>spare?"IF("+a+"=\"\",\"\","+f+")":f;
-                object volumes="",checkedVolumes="",date="",state="",owner="";
+                object volumes="",checkedVolumes="",date="",state="";
+                string owner="";
                 BoxReviewer assigned=null;
                 if(spare) {
                     // A box typed in the main sheet after the build: the next number that the table does not have yet.
@@ -437,31 +460,44 @@ namespace ReviewMerge {
                     g.Set(row,2,"",intStyle,"IF("+found+"=\"\",\"\",IFERROR(IF(TEXT("+number+",\"0\")="+id+","+number+","+id+"),"+id+"))");
                     g.Set(row,5,null,StyleAt(old,row,l.ManifestColumn,intStyle));
                 } else {
-                    var members=l.Volumes.Where(v=>v.IsVolume&&v.Boxes.Contains(key)).ToList();object expected;l.Expected.TryGetValue(key,out expected);
-                    var checkedFiles=l.BoxFiles.Where(v=>v.Boxes.Contains(key)&&v.Date.HasValue&&v.Who!="").ToList();
+                    var members=l.Volumes.Where(v=>v.IsVolume&&v.Boxes.Contains(key)).ToList();
+                    var files=l.BoxFiles.Where(v=>v.Boxes.Contains(key)).ToList();
+                    var checkedFiles=files.Where(v=>v.Date.HasValue).ToList();
+                    int completeVolumes=members.Count(v=>v.Date.HasValue);
+                    bool complete=checkedFiles.Count==files.Count&&files.Count>0&&completeVolumes==members.Count;
+                    double? finished=complete?(double?)files.Concat(members).Max(v=>v.Date.Value):null;
                     l.AssignedBoxes.TryGetValue(key,out assigned);
-                    double? earliest=assigned!=null?assigned.FirstDate:checkedFiles.Count>0?(double?)checkedFiles.Min(v=>v.Date.Value):null;
-                    completion[key]=earliest;
-                    completedBy[key]=assigned!=null?assigned.Name:earliest.HasValue?checkedFiles.First(v=>v.Date==earliest).Who:"";
+                    if(finished.HasValue)
+                        owner=assigned!=null?assigned.Name:checkedFiles.OrderBy(v=>v.Date.Value).First().Who;
+                    completion[key]=finished;
+                    completedBy[key]=owner;
+                    object expected;l.Expected.TryGetValue(key,out expected);
                     g.Set(row,1,key.Split('|')[0],bodyStyle);g.Set(row,2,BoxLabel(key),intStyle);g.Set(row,5,expected,StyleAt(old,row,l.ManifestColumn,intStyle));g.Set(row,h+44,";"+key+";",bodyStyle,"\";\"&"+k+"&\";\"");
-                    volumes=members.Count;checkedVolumes=members.Count(v=>v.Date.HasValue);date=earliest.HasValue?(object)earliest.Value:"";state=earliest.HasValue?"Проверен":"Нет даты и фамилии";owner=completedBy[key];
+                    volumes=members.Count;checkedVolumes=completeVolumes;date=finished.HasValue?(object)finished.Value:"";
+                    state=complete?"Проверен":checkedFiles.Count>0?"Проверен частично":"Нет даты и фамилии";
                 }
-                string rawOwner="INDEX("+fileOwners+",MATCH(1,INDEX("+inList+"*("+fileDates+"=F"+row+"),0),0))";
-                string dateFormula="IFERROR(_xlfn.AGGREGATE(15,6,"+fileDates+"/"+inList+"/("+fileDates+">0),1),\"\")";
-                string ownerFormula="IF(F"+row+"=\"\",\"\",IFERROR(VLOOKUP("+Exact(rawOwner)+","+NamesRange(h)+",2,FALSE),IFERROR("+rawOwner+",\"\")))";
+                string fileCount="COUNTIF("+fileKeys+","+volumeCriteria+")";
+                string checkedCount="COUNTIFS("+fileKeys+","+volumeCriteria+","+fileDates+",\">0\")";
+                string datedFiles=fileDates+"/("+inList+"*("+fileDates+">0))";
+                string datedVolumes=dates+"/(ISNUMBER(SEARCH(\";\"&"+k+"&\";\","+keys+"))*("+volumeFlags+"=1)*("+dates+">0))";
+                string firstDate="_xlfn.AGGREGATE(15,6,"+datedFiles+",1)";
+                string lastDate="MAX(IFERROR(_xlfn.AGGREGATE(14,6,"+datedFiles+",1),0),IFERROR(_xlfn.AGGREGATE(14,6,"+datedVolumes+",1),0))";
+                string dateFormula="IF(AND(C"+row+"=D"+row+","+fileCount+">0,"+checkedCount+"="+fileCount+"),"+lastDate+",\"\")";
+                string rawOwner="INDEX("+fileOwners+",MATCH(1,INDEX("+inList+"*("+fileDates+"="+firstDate+"),0),0))";
+                string ownerFormula="IFERROR(VLOOKUP("+Exact(rawOwner)+","+NamesRange(h)+",2,FALSE),IFERROR("+rawOwner+",\"\"))";
                 if(assigned!=null) {
                     string chosen=MergeEngine.ExcelColumn(h+AssignedBoxReviewer)+row,firstAssigned=MergeEngine.ExcelColumn(h+AssignedBoxDate)+row;
                     string statName="IFERROR(VLOOKUP("+Exact(chosen)+","+NamesRange(h)+",3,FALSE),"+chosen+")";
                     string match=LocalRange(h+1,7,fileLast)+"="+statName;
-                    string firstDate="IFERROR(_xlfn.AGGREGATE(15,6,"+fileDates+"/("+inList+"*("+match+")*("+fileDates+">0)),1),\"\")";
+                    string assignedDate="IFERROR(_xlfn.AGGREGATE(15,6,"+fileDates+"/("+inList+"*("+match+")*("+fileDates+">0)),1),\"\")";
                     g.Set(row,h+AssignedBoxReviewer,assigned.Name,bodyStyle);
-                    g.Set(row,h+AssignedBoxDate,assigned.FirstDate,dateStyle,firstDate);
-                    dateFormula="IF(ISNUMBER("+firstAssigned+"),"+firstAssigned+","+dateFormula+")";
+                    g.Set(row,h+AssignedBoxDate,assigned.FirstDate,dateStyle,assignedDate);
                     ownerFormula="IF(ISNUMBER("+firstAssigned+"),"+chosen+","+ownerFormula+")";
                 }
                 g.Set(row,3,volumes,intStyle,live("COUNTIFS("+keys+","+volumeCriteria+isv+")"));g.Set(row,4,checkedVolumes,intStyle,live("COUNTIFS("+keys+","+volumeCriteria+","+dates+",\">0\""+isv+")"));
-                g.Set(row,6,date,dateStyle,live(dateFormula));g.Set(row,7,state,noteStyle,live("IF(F"+row+"<>\"\",\"Проверен\",\"Нет даты и фамилии\")"));
-                g.Set(row,8,owner,bodyStyle,live(ownerFormula));g.Heights[row]=36;
+                g.Set(row,6,date,dateStyle,live(dateFormula));
+                g.Set(row,7,state,noteStyle,live("IF(F"+row+"<>\"\",\"Проверен\",IF("+checkedCount+">0,\"Проверен частично\",\"Нет даты и фамилии\"))"));
+                g.Set(row,8,owner,bodyStyle,live("IF(F"+row+"=\"\",\"\","+ownerFormula+")"));g.Heights[row]=36;
             }
             // Boxes of the register: a row of the table counts while a file of the main sheet still names its box; a spare row shows a new box.
             string boxKeys=LocalRange(h+44,l.ManifestStart,l.BoxEnd),spareNumbers=LocalRange(2,l.BoxEnd+1,l.ManifestEnd);
