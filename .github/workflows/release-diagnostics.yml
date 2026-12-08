@@ -1,4 +1,4 @@
-name: Check the published v2.1.20 Windows package
+name: Check the published v2.1.21 Windows package
 on:
   push:
     branches: [codex/release-2.1.10-diagnostics]
@@ -68,7 +68,7 @@ jobs:
             Report "$tag Defender $kind" "Exit $code. Detections $($hits.Count). $names $details"
           }
 
-          foreach ($tag in @('v2.1.20')) {
+          foreach ($tag in @('v2.1.21')) {
             $folder = Join-Path $root $tag
             New-Item -ItemType Directory -Path $folder | Out-Null
             $package = Join-Path $folder 'review-merge-windows.zip'
