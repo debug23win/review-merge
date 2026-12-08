@@ -521,7 +521,7 @@ namespace ReviewMerge {
             this.rd=rd;
             Text="Настройки сборки";Font=new Font("Segoe UI",10);
             AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
-            ClientSize=new Size(610,rd?215:745);MinimumSize=new Size(340,220);
+            ClientSize=new Size(610,rd?215:720);MinimumSize=new Size(340,220);
             StartPosition=FormStartPosition.CenterParent;ShowInTaskbar=false;MinimizeBox=false;
 
             var layout=new TableLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(14),ColumnCount=1,RowCount=2};
@@ -546,12 +546,18 @@ namespace ReviewMerge {
                     "В общем объёме и проверенных учитываются тома без номера короба. План по акту задаёт общий объём, если он заполнен.");
                 AddFlag(list,"CountBrochuresAsVolumes","Учитывать брошюры как том",false,
                     "Каждая распознанная брошюра считается отдельным томом вместе со своими фрагментами и ИУЛ.");
-                list.Controls.Add(new Label {Text="Суффиксы брошюр (через точку с запятой)",AutoSize=true,Margin=new Padding(3,3,3,0)});
+                var suffixRow=new TableLayoutPanel {Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
+                    ColumnCount=2,RowCount=1,Margin=new Padding(0)};
+                suffixRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                suffixRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+                suffixRow.Controls.Add(new Label {Text="Суффиксы брошюр",AutoSize=true,Anchor=AnchorStyles.Left},0,0);
                 brochureSuffixes.AccessibleName="Суффиксы брошюр";
-                brochureSuffixes.Dock=DockStyle.Top;
+                brochureSuffixes.AccessibleDescription="Перечислите обозначения через точку с запятой.";
+                brochureSuffixes.Anchor=AnchorStyles.Left|AnchorStyles.Right;
                 brochureSuffixes.Text=UserSettings.GetText("BrochureSuffixes")??Rules.DefaultBrochureSuffixes;
-                hints.SetToolTip(brochureSuffixes,"Обозначения в имени файла и номере тома. Например, «брошюра; бр.» распознаёт «Брошюра 1 из 5» и «бр. 1».");
-                list.Controls.Add(brochureSuffixes);
+                hints.SetToolTip(brochureSuffixes,"Укажите обозначения через точку с запятой. «брошюра; бр.» распознаёт «Брошюра 1 из 5» и «бр. 1».");
+                suffixRow.Controls.Add(brochureSuffixes,1,0);
+                list.Controls.Add(suffixRow);
                 AddFlag(list,"CarryForwardRemarks","Переносить итоги замечаний",false,
                     "Сохраняет опубликованные значения замечаний и прибавляет изменения за отчётный период.");
                 AddFlag(list,"CarryForwardReviews","Переносить итоги проверки",false,

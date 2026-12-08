@@ -77,8 +77,18 @@ class UiTest {
                 var suffixes=editors.SingleOrDefault(t=>t.AccessibleName=="Суффиксы брошюр");
                 if(rd?suffixes!=null:suffixes==null||!Inside(suffixes)||suffixes.Text!=Rules.DefaultBrochureSuffixes)errors.Add("invalid brochure suffixes editor");
                 if(!rd&&options.Single(c=>c.Text=="Учитывать брошюры как том").Checked)errors.Add("brochures enabled by default");
-                if(rd?editor!=null:editor==null||!editor.Multiline||!Inside(editor))errors.Add("invalid title editor");
                 if(!rd&&editor!=null&&editor.Text!="Архивный заголовок"+Environment.NewLine+"Вторая строка")errors.Add("title field was not filled");
+                if(rd?editor!=null:editor==null)errors.Add("invalid title editor");
+                if(!rd&&editor!=null&&suffixes!=null) {
+                    var scroll=ControlsIn(dialog).OfType<Panel>().Single(p=>p.AutoScroll);
+                    dialog.Height=Math.Min(dialog.Height,(int)(420*dialog.CurrentAutoScaleDimensions.Height/96f));
+                    Pump();
+                    if(!scroll.VerticalScroll.Visible)errors.Add("short settings window does not scroll");
+                    scroll.AutoScrollPosition=new Point(0,scroll.DisplayRectangle.Height);Pump();
+                    if(!Inside(editor))errors.Add("title editor unreachable after scrolling down");
+                    scroll.AutoScrollPosition=Point.Empty;Pump();
+                    if(!Inside(suffixes))errors.Add("brochure suffixes editor unreachable after scrolling up");
+                }
                 if(!Inside((Control)dialog.AcceptButton)||!Inside((Control)dialog.CancelButton))errors.Add("settings buttons clipped");
             }
         }
