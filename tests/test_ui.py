@@ -59,8 +59,19 @@ class UiTest {
                     if(!option.Visible||!Inside(option)||option.Width<option.PreferredSize.Width)
                         errors.Add("settings flag clipped "+option.Text+" "+option.Bounds);
                 }
-                var cutoff=ControlsIn(dialog).OfType<DateTimePicker>().SingleOrDefault();
-                if(rd?cutoff!=null:cutoff==null||!cutoff.ShowCheckBox||!Inside(cutoff))errors.Add("invalid reviewer date filter");
+                var dates=ControlsIn(dialog).OfType<DateTimePicker>().ToList();
+                if(dates.Count!=(rd?0:2)||dates.Any(d=>!d.ShowCheckBox||!Inside(d)))errors.Add("invalid date cutoffs");
+                if(!rd&&dates.Count==2) {
+                    var carryDate=dates.Single(d=>d.AccessibleName=="Дата отсечки переноса итогов");
+                    var carryFlags=options.Where(c=>c.Text.StartsWith("Переносить итоги ")).ToList();
+                    foreach(var flag in carryFlags)flag.Checked=false;
+                    if(carryDate.Enabled)errors.Add("carry cutoff enabled without carry flags");
+                    foreach(var flag in carryFlags) {
+                        flag.Checked=true;
+                        if(!carryDate.Enabled)errors.Add("carry cutoff unavailable for "+flag.Text);
+                        flag.Checked=false;
+                    }
+                }
                 var editor=ControlsIn(dialog).OfType<TextBox>().SingleOrDefault();
                 if(rd?editor!=null:editor==null||!editor.Multiline||!Inside(editor))errors.Add("invalid title editor");
                 if(!rd&&editor!=null&&editor.Text!="Архивный заголовок"+Environment.NewLine+"Вторая строка")errors.Add("title field was not filled");

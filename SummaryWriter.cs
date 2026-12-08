@@ -9,6 +9,7 @@ using System.Xml.Linq;
 namespace ReviewMerge {
     public sealed partial class XlsxWriter {
         const string RemarksSnapshotName = "_ReviewMergeRemarksSnapshot";
+        const string RemarksHistoryPrefix = RemarksSnapshotName + "_";
         string previousSummaryName;
 
         struct RemarkTotals {
@@ -26,7 +27,7 @@ namespace ReviewMerge {
             public RemarkTotals Actual(bool notes) { return notes?WithNotes:WithoutNotes; }
         }
 
-        RemarksSnapshot previousRemarks;
+        RemarksSnapshot previousRemarks, lastPublishedRemarks;
 
         static bool HasPdRemark(MergedRow row,bool notes) {
             return row.Values.Skip(12).Take(6).Any(Rules.IsRemarkMark)||Text(row.Values[18])!=""||notes&&Text(row.Values[19])!="";
@@ -64,8 +65,11 @@ namespace ReviewMerge {
         RemarksSnapshot ReadRemarkSnapshot() {
             var item=DefinedNames().Elements(N+"definedName").FirstOrDefault(e=>(string)e.Attribute("name")==RemarksSnapshotName &&
                 e.Attribute("localSheetId")==null);
-            if(item==null)return null;
-            string[] fields=item.Value.Trim('"').Split('|');
+            return item==null?null:ParseRemarkSnapshot(item.Value);
+        }
+
+        static RemarksSnapshot ParseRemarkSnapshot(string value) {
+            string[] fields=value.Trim('"').Split('|');
             DateTime date;
             bool withDay=fields.Length==10&&fields[0]=="2";
             if(!(withDay||fields.Length==8&&fields[0]=="1")||!DateTime.TryParseExact(fields[1],"yyyy-MM-dd",Inv,DateTimeStyles.None,out date))return null;
@@ -80,14 +84,38 @@ namespace ReviewMerge {
             return snapshot.WithNotes.Valid&&snapshot.WithoutNotes.Valid&&snapshot.Reported.Valid?snapshot:null;
         }
 
+        static bool IsRemarkHistory(XElement item) {
+            string name=(string)item.Attribute("name");
+            return item.Attribute("localSheetId")==null&&name!=null&&name.Length==RemarksHistoryPrefix.Length+8&&
+                name.StartsWith(RemarksHistoryPrefix,StringComparison.Ordinal);
+        }
+
+        static string RemarkHistoryName(DateTime date) { return RemarksHistoryPrefix+date.ToString("yyyyMMdd",Inv); }
+
+        static void WriteRemarkSnapshot(XElement names,string name,RemarksSnapshot snapshot) {
+            names.Elements(N+"definedName").Where(e=>(string)e.Attribute("name")==name&&e.Attribute("localSheetId")==null).Remove();
+            var values=new List<int>{snapshot.WithNotes.Total,snapshot.WithNotes.Resolved,snapshot.WithoutNotes.Total,
+                snapshot.WithoutNotes.Resolved,snapshot.Reported.Total,snapshot.Reported.Resolved};
+            bool withDay=snapshot.WithNotesToday.HasValue&&snapshot.WithoutNotesToday.HasValue;
+            if(withDay) {
+                values.Add(snapshot.WithNotesToday.Value);
+                values.Add(snapshot.WithoutNotesToday.Value);
+            }
+            string value=(withDay?"2|":"1|")+snapshot.Date.ToString("yyyy-MM-dd",Inv)+"|"+string.Join("|",values.Select(n=>n.ToString(Inv)));
+            names.Add(new XElement(N+"definedName",new XAttribute("name",name),new XAttribute("hidden",1),"\""+value+"\""));
+        }
+
         void SaveRemarkSnapshot(RemarksSnapshot snapshot) {
             var names=DefinedNames();
-            names.Elements(N+"definedName").Where(e=>(string)e.Attribute("name")==RemarksSnapshotName&&e.Attribute("localSheetId")==null).Remove();
-            if(snapshot==null)return;
-            string value="2|"+snapshot.Date.ToString("yyyy-MM-dd",Inv)+"|"+string.Join("|",new[]{
-                snapshot.WithNotes.Total,snapshot.WithNotes.Resolved,snapshot.WithoutNotes.Total,snapshot.WithoutNotes.Resolved,
-                snapshot.Reported.Total,snapshot.Reported.Resolved,snapshot.WithNotesToday.Value,snapshot.WithoutNotesToday.Value}.Select(n=>n.ToString(Inv)));
-            names.Add(new XElement(N+"definedName",new XAttribute("name",RemarksSnapshotName),new XAttribute("hidden",1),"\""+value+"\""));
+            if(snapshot==null) {
+                names.Elements(N+"definedName").Where(e=>IsRemarkHistory(e)||
+                    (string)e.Attribute("name")==RemarksSnapshotName&&e.Attribute("localSheetId")==null).Remove();
+                return;
+            }
+            if(lastPublishedRemarks!=null&&lastPublishedRemarks.Date!=snapshot.Date)
+                WriteRemarkSnapshot(names,RemarkHistoryName(lastPublishedRemarks.Date),lastPublishedRemarks);
+            WriteRemarkSnapshot(names,RemarkHistoryName(snapshot.Date),snapshot);
+            WriteRemarkSnapshot(names,RemarksSnapshotName,snapshot);
         }
 
         static int? RemarkNumber(object value) {
@@ -129,15 +157,53 @@ namespace ReviewMerge {
             return serial.HasValue?(DateTime?)DateTime.FromOADate(serial.Value):null;
         }
 
+        Tuple<DateTime,int> LastDatedRemarkTotal(Func<DateTime,bool> eligible) {
+            var stats=PreviousReport("Стат. по зам.");
+            if(stats==null||!Is(XlsxReader.Normal(Value(At(stats,4,11))),"ПРОВЕРЕННЫХ ТОМОВ С ЗАМЕЧАНИЯМИ"))return null;
+            foreach(var day in ReadPublishedRows(stats,6).OrderByDescending(pair=>pair.Key)) {
+                var date=DateTime.FromOADate(day.Key);
+                if(!eligible(date))continue;
+                int? total=RemarkNumber(Value(ReportCell(day.Value[0],11)));
+                if(total.HasValue)return Tuple.Create(date,total.Value);
+            }
+            return null;
+        }
+
         void PrepareRemarksCarry(string firstFile,string mainName,string tracked,DateTime asOf,Action<int,string> progress,
             System.Threading.CancellationToken token) {
-            if(!options.CarryForwardRemarks||options.KeepLegacyReport)return;
-            var saved=Is(previousSummaryName,tracked)&&tracked!=null?ReadRemarkSnapshot():null;
+            if(options.KeepLegacyReport)return;
+            bool trackedSource=tracked!=null&&Is(previousSummaryName,tracked);
+            if(!trackedSource)DefinedNames().Elements(N+"definedName").Where(IsRemarkHistory).Remove();
+            var latest=trackedSource?ReadRemarkSnapshot():null;
+            lastPublishedRemarks=latest;
+            if(latest==null&&!options.CarryForwardRemarks)return;
             string path=PathFor(summaryTab);
             var prior=path==null?null:Xml(path);
-            var reported=PriorReportedRemarks(prior,saved);
+            var reported=PriorReportedRemarks(prior,latest);
+            if(latest!=null&&reported.HasValue&&reported.Value.Valid)latest.Reported=reported.Value;
+            if(!options.CarryForwardRemarks)return;
+
+            var boundary=options.CarryForwardBefore;
+            Func<DateTime,bool> eligible=day=>day<=asOf&&(!boundary.HasValue||day<boundary.Value.Date);
+            var saved=latest;
             var date=saved==null?(prior==null?null:PreviousReportDate(prior)):(DateTime?)saved.Date;
-            if(!reported.HasValue||!reported.Value.Valid||!date.HasValue||date.Value>asOf) {
+            bool found=date.HasValue&&eligible(date.Value)&&reported.HasValue&&reported.Value.Valid;
+            if(boundary.HasValue&&trackedSource) {
+                var older=DefinedNames().Elements(N+"definedName").Where(IsRemarkHistory)
+                    .Select(e=>ParseRemarkSnapshot(e.Value)).Where(value=>value!=null&&eligible(value.Date))
+                    .OrderByDescending(value=>value.Date).FirstOrDefault();
+                if(older!=null&&(!found||older.Date>date.Value)) {
+                    saved=older;
+                    date=older.Date;
+                    reported=older.Reported;
+                    found=true;
+                }
+            }
+            var datedTotal=!found&&boundary.HasValue?LastDatedRemarkTotal(eligible):null;
+            if(datedTotal!=null) {
+                saved=null;
+                date=datedTotal.Item1;
+            } else if(!found) {
                 progress(45,"Предыдущие итоги замечаний на подходящую дату не найдены. Итоги рассчитаны по реестру.");
                 return;
             }
@@ -153,9 +219,17 @@ namespace ReviewMerge {
                     saved.WithoutNotesToday=baseline.WithoutNotesToday;
                 }
             }
+            if(datedTotal!=null) {
+                reported=new RemarkTotals(datedTotal.Item2,saved.Actual(options.NotesCount).Resolved);
+                if(!reported.Value.Valid) {
+                    progress(45,"Сохранённое число томов с замечаниями меньше числа устранённых по реестру. Итоги рассчитаны по реестру.");
+                    return;
+                }
+                progress(45,"Перенесено опубликованное число томов с замечаниями за "+date.Value.ToString("dd.MM.yyyy",Inv)+
+                    ". Устранённые замечания рассчитаны по реестру.");
+            } else progress(45,"Перенос итогов замечаний из свода на "+date.Value.ToString("dd.MM.yyyy",Inv)+".");
             saved.Reported=reported.Value;
             previousRemarks=saved;
-            progress(45,"Перенос итогов замечаний из свода на "+date.Value.ToString("dd.MM.yyyy",Inv)+".");
         }
 
         List<string> sharedStrings;

@@ -291,4 +291,41 @@ for _ in range(2):
     assert stats.cell(current,11).value == 11 and w['Стат. по типам']['C6'].value == 7
     w.close()
 
+# Preserve the last publication strictly before the cutoff, including both remark counters.
+dated_carry = book(B/'dated-carry.xlsx', [
+    {3: f'Том {day}', 9: 'Анна', 10: datetime(2026,10,day), 12: day, 13: 1}
+    for day in (2, 3, 4)
+])
+w = load_workbook(dated_carry)
+s = w.create_sheet(archive)
+s['A2'] = 'По состоянию на 17:00 02.10.2026'
+s['D4'], s['H4'] = 'Всего замечаний: 10', 'Устранено замечаний: 3'
+w.save(dated_carry)
+w.close()
+build(dated_carry,switch,'--recalculate-history',date='2026-10-02')
+build(dated_carry,switch,'--recalculate-history',date='2026-10-03')
+w = load_workbook(dated_carry)
+s = w[archive]
+s['D4'], s['H4'] = 'Всего замечаний: 40', 'Устранено замечаний: 6'
+for day in (2,3):
+    row = next(c.row for c in s['B'] if c.value==datetime(2026,10,day))
+    s.cell(row,8,40+day)
+    s.cell(row,10,40+day)
+    stats = w['Стат. по зам.']
+    row = next(c.row for c in stats['B'] if c.value==datetime(2026,10,day))
+    stats.cell(row,11,40+day)
+w.save(dated_carry)
+w.close()
+for _ in range(2):
+    build(dated_carry,switch,'--carry-forward-reviews','--carry-forward-before=2026-10-03',
+          '--reviewers-since=2026-10-04','--recalculate-history',date='2026-10-04')
+    assert remarks(dated_carry,sheet=archive)==['Всего\nзамечаний: 12','Устранено\nзамечаний: 3','Устраняется\nзамечаний: 9']
+    w = load_workbook(dated_carry,data_only=True)
+    s = w[archive]
+    checks = {row[1].day:(row[7],row[9]) for row in s.values if isinstance(row[1],datetime)}
+    assert checks == {2:(42,42),3:(2,2),4:(3,3)},checks
+    totals = {row[1].day:row[10] for row in w['Стат. по зам.'].values if isinstance(row[1],datetime)}
+    assert totals == {2:42,3:11,4:12},totals
+    w.close()
+
 print('Remarks summary tests passed: resolved column, merge from files, a mark in any part resolves the volume, two-line values above the summary table with or without frames, formulas, bold non-zero work totals and unmerged title, notes as a remark or a comment, moved numbers row not resolved')

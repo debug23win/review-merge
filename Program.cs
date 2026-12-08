@@ -42,13 +42,15 @@ namespace ReviewMerge {
                     options.SummaryTitle=SummarySwitch(ref args,"--summary-title=");
                     options.CarryForwardRemarks=args.Contains(switches[14]);
                     options.CarryForwardReviews=args.Contains(carryReviews);
+                    string carryBefore=SummarySwitch(ref args,"--carry-forward-before=");
+                    if(carryBefore!=null&&!options.Rd)options.CarryForwardBefore=InputDate(carryBefore);
                     string reviewersSince=SummarySwitch(ref args,"--reviewers-since=");
                     if(reviewersSince!=null&&!options.Rd)options.ReportReviewersSince=InputDate(reviewersSince);
                     options.LightweightSummary=!args.Contains(noLightweightSummary);
                     options.Pdf=PdfSwitches(ref args);
                     args=args.Where(a=>!switches.Contains(a)).ToArray();
                     // Working documentation (--rd) may be built from the consolidated book alone: the reports are calculated again.
-                    if (args.Length < (options.Rd ? 4 : 5)) throw new ArgumentException("--batch результат.xlsx yyyy-MM-dd основной-лист файл1.xlsx [файл2.xlsx ...] [--rd] [--rd-base=база.xlsx] [--summary-sheet=имя] [--notes-as-remarks|--notes-not-remarks] [--current-date-for-new|--report-date-for-new] [--match-surnames] [--fill-incomplete] [--convert-marks] [--remarks-with-borders] [--recalculate-history] [--summary-title=текст] [--update-existing-reviews] [--count-all-volumes] [--carry-forward-remarks] [--carry-forward-reviews] [--reviewers-since=yyyy-MM-dd] [--no-lightweight-summary] [--pdf-paper=A4|A4-landscape|A3|A3-landscape] [--pdf-combined] [--pdf-name=…] [--pdf-name-summary=…] [--pdf-name-work=…]");
+                    if (args.Length < (options.Rd ? 4 : 5)) throw new ArgumentException("--batch результат.xlsx yyyy-MM-dd основной-лист файл1.xlsx [файл2.xlsx ...] [--rd] [--rd-base=база.xlsx] [--summary-sheet=имя] [--notes-as-remarks|--notes-not-remarks] [--current-date-for-new|--report-date-for-new] [--match-surnames] [--fill-incomplete] [--convert-marks] [--remarks-with-borders] [--recalculate-history] [--summary-title=текст] [--update-existing-reviews] [--count-all-volumes] [--carry-forward-remarks] [--carry-forward-reviews] [--carry-forward-before=yyyy-MM-dd] [--reviewers-since=yyyy-MM-dd] [--no-lightweight-summary] [--pdf-paper=A4|A4-landscape|A3|A3-landscape] [--pdf-combined] [--pdf-name=…] [--pdf-name-summary=…] [--pdf-name-work=…]");
                     DateTime date = InputDate(args[2]);
                     if(useReportDate)options.NewReviewDate=date;
                     var sources = args.Skip(4).Select(a => InputFile(a, "проверяющего")).ToList();
@@ -357,6 +359,7 @@ namespace ReviewMerge {
             options.SummarySheetName=summarySheetName.Text;
             options.CarryForwardRemarks=!rd&&UserSettings.GetFlag("CarryForwardRemarks",false);
             options.CarryForwardReviews=!rd&&UserSettings.GetFlag("CarryForwardReviews",false);
+            if(!rd)options.CarryForwardBefore=UserSettings.GetDate("CarryForwardBefore");
             if(!rd)options.ReportReviewersSince=UserSettings.GetDate("ReportReviewersSince");
             options.LightweightSummary=UserSettings.GetFlag("LightweightSummary",true);
             string titleSetting=rd?null:SummaryTitleSetting(destination);
@@ -501,6 +504,7 @@ namespace ReviewMerge {
         readonly Dictionary<string,CheckBox> flags=new Dictionary<string,CheckBox>();
         readonly TextBox summaryTitle=new TextBox();
         readonly DateTimePicker reviewersSince=new DateTimePicker();
+        readonly DateTimePicker carryBefore=new DateTimePicker();
         readonly ToolTip hints=new ToolTip();
         readonly bool rd;
         readonly string initialTitle;
@@ -509,7 +513,7 @@ namespace ReviewMerge {
             this.rd=rd;
             Text="Настройки сборки";Font=new Font("Segoe UI",10);
             AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
-            ClientSize=new Size(610,rd?215:595);MinimumSize=new Size(340,220);
+            ClientSize=new Size(610,rd?215:660);MinimumSize=new Size(340,220);
             StartPosition=FormStartPosition.CenterParent;ShowInTaskbar=false;MinimizeBox=false;
 
             var layout=new TableLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(14),ColumnCount=1,RowCount=2};
@@ -536,19 +540,16 @@ namespace ReviewMerge {
                     "Сохраняет опубликованные значения замечаний и прибавляет изменения за отчётный период.");
                 AddFlag(list,"CarryForwardReviews","Переносить итоги проверки",false,
                     "Сохраняет опубликованные показатели по коробам, томам и файлам за прошлые даты.");
-                var dateLabel=new Label {Text="Включать в текущий отчёт проверяющих не ранее даты",AutoSize=true,Margin=new Padding(3,6,3,0)};
-                list.Controls.Add(dateLabel);
-                DateTime? savedDate=UserSettings.GetDate("ReportReviewersSince");
-                reviewersSince.Format=DateTimePickerFormat.Custom;
-                reviewersSince.CustomFormat="dd.MM.yyyy";
-                reviewersSince.ShowCheckBox=true;
-                reviewersSince.Value=savedDate??DateTime.Today;
-                reviewersSince.Checked=savedDate.HasValue;
-                reviewersSince.Width=156;
-                reviewersSince.Anchor=AnchorStyles.Left;
-                reviewersSince.AccessibleName=dateLabel.Text;
-                list.Controls.Add(reviewersSince);
-                hints.SetToolTip(reviewersSince,"Группирует проверяющих на дату отчёта. В «Прочие» входят те, чья последняя проверка была до выбранной даты.");
+                AddDateSetting(list,carryBefore,"CarryForwardBefore","Дата отсечки переноса итогов",
+                    "Выбранные показатели переносятся за дни до этой даты. Начиная с неё данные пересчитываются по реестру.");
+                var carryRemarks=flags["CarryForwardRemarks"];
+                var carryReviews=flags["CarryForwardReviews"];
+                EventHandler updateCarryBefore=(sender,e)=>carryBefore.Enabled=carryRemarks.Checked||carryReviews.Checked;
+                carryRemarks.CheckedChanged+=updateCarryBefore;
+                carryReviews.CheckedChanged+=updateCarryBefore;
+                updateCarryBefore(this,EventArgs.Empty);
+                AddDateSetting(list,reviewersSince,"ReportReviewersSince","Включать в текущий отчёт проверяющих не ранее даты",
+                    "Группирует проверяющих на дату отчёта. В «Прочие» входят те, чья последняя проверка была до выбранной даты.");
                 AddFlag(list,"RemarksWithBorders","Замечания над «СВОД» в рамках",false,null);
                 AddFlag(list,"LightweightSummary","Облегченный сводный xls",true,
                     "Сохраняет скрытые расчёты архивного листа «Проверяющие» как готовые значения, когда они используются только в архиве.");
@@ -577,6 +578,25 @@ namespace ReviewMerge {
             if(tip!=null)hints.SetToolTip(flag,tip);
         }
 
+        void AddDateSetting(TableLayoutPanel list,DateTimePicker picker,string setting,string caption,string tip) {
+            list.Controls.Add(new Label {Text=caption,AutoSize=true,Margin=new Padding(3,6,3,0)});
+            DateTime? savedDate=UserSettings.GetDate(setting);
+            picker.Format=DateTimePickerFormat.Custom;
+            picker.CustomFormat="dd.MM.yyyy";
+            picker.ShowCheckBox=true;
+            picker.Value=savedDate??DateTime.Today;
+            picker.Checked=savedDate.HasValue;
+            picker.Width=156;
+            picker.Anchor=AnchorStyles.Left;
+            picker.AccessibleName=caption;
+            list.Controls.Add(picker);
+            hints.SetToolTip(picker,tip);
+        }
+
+        static string DateSetting(DateTimePicker picker) {
+            return picker.Checked?picker.Value.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture):null;
+        }
+
         protected override void OnLoad(EventArgs e) {
             base.OnLoad(e);
             var area=Screen.FromControl(Owner??this).WorkingArea;
@@ -586,7 +606,10 @@ namespace ReviewMerge {
 
         public void Save(string titleSetting) {
             var values=flags.ToDictionary(item=>item.Key,item=>(object)item.Value.Checked);
-            if(!rd)values["ReportReviewersSince"]=reviewersSince.Checked?reviewersSince.Value.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture):null;
+            if(!rd) {
+                values["CarryForwardBefore"]=DateSetting(carryBefore);
+                values["ReportReviewersSince"]=DateSetting(reviewersSince);
+            }
             if(!rd&&summaryTitle.Text.Trim()!=initialTitle) {
                 string text=summaryTitle.Text.Trim();
                 values[titleSetting]=text==""?null:text;

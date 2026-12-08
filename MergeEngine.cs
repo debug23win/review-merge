@@ -63,6 +63,7 @@ namespace ReviewMerge {
         public DateTime? NewReviewDate;
         public bool CountAllVolumes;
         public bool CarryForwardRemarks, CarryForwardReviews;
+        public DateTime? CarryForwardBefore;
         public DateTime? ReportReviewersSince;
         public bool LightweightSummary=true;
         public string SummarySheetName=SummaryTab.Archive;

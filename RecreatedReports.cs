@@ -443,8 +443,11 @@ namespace ReviewMerge {
             double reportDay=asOf.ToOADate();
             bool currentOnly=options.CurrentDateForNewReviews&&!options.RecalculateHistory;
             double? reviewerCutoff=options.ReportReviewersSince.HasValue?(double?)options.ReportReviewersSince.Value.Date.ToOADate():null;
-            Func<double,bool> keepReviews=d=>d<reportDay&&(options.CarryForwardReviews||d<reviewerCutoff);
-            Func<double,bool> keepRemarks=d=>d<reportDay&&(options.CarryForwardRemarks||d<reviewerCutoff);
+            double? carryCutoff=options.CarryForwardBefore.HasValue?(double?)options.CarryForwardBefore.Value.Date.ToOADate():null;
+            Func<bool,double,bool> keepPublished=(carry,day)=>day<reportDay&&
+                (carry&&carryCutoff.HasValue?day<carryCutoff.Value:carry||day<reviewerCutoff);
+            Func<double,bool> keepReviews=d=>keepPublished(options.CarryForwardReviews,d);
+            Func<double,bool> keepRemarks=d=>keepPublished(options.CarryForwardRemarks,d);
             Func<double,bool> keepStatistics=d=>keepReviews(d)||keepRemarks(d);
             var calendarDays=calendar.Concat(l.Blocks.Where(b=>b.Date.HasValue).Select(b=>b.Date.Value)).Concat(new[]{reportDay}).Distinct().OrderBy(d=>d).ToList();
             Func<Dictionary<double,List<XElement>>,Func<double,bool>,List<double>> reportDays=(history,keep)=> {
@@ -460,9 +463,11 @@ namespace ReviewMerge {
             int otherStart=7+l.NameTable.Count;
             string otherKeys="'Справка по томам'!"+LocalRange(h+45,otherStart,otherStart+Math.Max(1,l.EarlierReviewerKeys.Count)-1);
             string otherOwners="'Справка по томам'!"+LocalRange(h+46,otherStart,otherStart+Math.Max(1,l.EarlierBoxOwners.Count)-1);
-            Tuple<double,string> carriedRemarkTotal=null;
+            Func<double,string,Tuple<double,string>> carriedRemarkTotal=null;
             Func<int,double,string,string,bool,Tuple<double,string>> metric=(kind,serial,day,who,daily)=> {
-                if(kind==7&&carriedRemarkTotal!=null&&serial==reportDay&&who==""&&!daily)return carriedRemarkTotal;
+                if(kind==7&&carriedRemarkTotal!=null&&who==""&&!daily&&
+                    (serial==reportDay||carryCutoff.HasValue&&serial>=carryCutoff.Value&&serial<reportDay))
+                    return carriedRemarkTotal(serial,serial==reportDay?cutoff:day);
                 Func<string,string> dateCriteria=d=>daily?d+","+day:d+",\">0\","+d+",\"<=\"&"+day;
                 bool grouped=who==OtherReviewersKey;
                 string criterion=grouped?otherKeys:exact(who);
@@ -551,7 +556,8 @@ namespace ReviewMerge {
                 RecreatedStyle(black,false,size:11,table:false));
             {var snapshot=CountRemarkSnapshot(result,l.VolumeGroups,asOf,resolvedColumn>0);
                 var actual=snapshot.Actual(options.NotesCount);
-                string criteria=vd+",\">0\","+vd+",\"<=\"&"+cutoff+","+isv+",1,"+vi+",1",resolvedCriterion=","+range(50,vl)+",1";
+                Func<string,string> remarkCriteria=day=>vd+",\">0\","+vd+",\"<=\"&"+day+","+isv+",1,"+vi+",1";
+                string criteria=remarkCriteria(cutoff),resolvedCriterion=","+range(50,vl)+",1";
                 string all="COUNTIFS("+criteria+")",done="COUNTIFS("+criteria+resolvedCriterion+")";
                 snapshot.Reported=actual;
                 if(previousRemarks!=null) {
@@ -563,11 +569,14 @@ namespace ReviewMerge {
                     int alreadyReported=sameDay?previousRemarks.Today(options.NotesCount).GetValueOrDefault():0;
                     int totalOffset=previousRemarks.Reported.Total-alreadyReported;
                     int resolvedOffset=previousRemarks.Reported.Resolved-previousRemarks.Actual(options.NotesCount).Resolved;
-                    int periodTotal=l.Volumes.Count(v=>IsRemarkedVolume(v,reportDay)&&v.Date.Value>startDay);
-                    snapshot.Reported=new RemarkTotals(periodTotal+totalOffset,actual.Resolved+resolvedOffset);
-                    all=RemarkOffset("COUNTIFS("+criteria+","+vd+",\">"+startDay.ToString(Inv)+"\")",totalOffset);
+                    string periodCriterion=","+vd+",\">"+startDay.ToString(Inv)+"\"";
+                    carriedRemarkTotal=(serial,day)=>Tuple.Create(
+                        (double)(l.Volumes.Count(v=>IsRemarkedVolume(v,serial)&&v.Date.Value>startDay)+totalOffset),
+                        RemarkOffset("COUNTIFS("+remarkCriteria(day)+periodCriterion+")",totalOffset));
+                    var total=carriedRemarkTotal(reportDay,cutoff);
+                    snapshot.Reported=new RemarkTotals((int)total.Item1,actual.Resolved+resolvedOffset);
+                    all=total.Item2;
                     done=RemarkOffset(done,resolvedOffset);
-                    carriedRemarkTotal=Tuple.Create((double)snapshot.Reported.Total,all);
                 }
                 if(!snapshot.Reported.Valid)
                     throw new InvalidDataException("Перенос прошлых итогов даёт недопустимые значения замечаний. Проверьте итоги предыдущего свода.");
