@@ -190,12 +190,48 @@ namespace ReviewMerge {
             return row.Elements(N+"c").FirstOrDefault(cell=>Column((string)cell.Attribute("r"))==column);
         }
 
-        int PublishedReviewMinimum(IEnumerable<XElement> rows,int column) {
-            return rows.Select(row=>PublishedCount(Value(ReportCell(row,column)))??0).DefaultIfEmpty(0).Max();
+        sealed class ReviewCarry {
+            public double? PreviousDay;
+            public int PreviousCount;
+            public int? PublishedCountForDay, PublishedDailyCount;
         }
 
-        static string AtLeast(string formula,int minimum) {
-            return minimum>0?"MAX("+formula+","+minimum.ToString(Inv)+")":formula;
+        const string ReviewBeforeDatePrefix="_ReviewMergeReviewsBefore_";
+        Dictionary<double,XElement> ReadReviewBeforeDates() {
+            var dates=new Dictionary<double,XElement>();
+            foreach(var entry in DefinedNames().Elements(N+"definedName").Where(e=>e.Attribute("localSheetId")==null)) {
+                string name=(string)entry.Attribute("name");
+                DateTime date;
+                if(name!=null&&name.StartsWith(ReviewBeforeDatePrefix,StringComparison.Ordinal)&&
+                    DateTime.TryParseExact(name.Substring(ReviewBeforeDatePrefix.Length),"yyyyMMdd",Inv,DateTimeStyles.None,out date))
+                    dates[date.ToOADate()]=entry;
+            }
+            return dates;
+        }
+
+        ReviewCarry ReadReviewCarry(Dictionary<double,List<XElement>> history,Func<double,bool> keep,double reportDay,int countColumn,int dailyColumn,Func<double,bool> excluded) {
+            var carry=new ReviewCarry();
+            foreach(var day in history.Where(d=>keep(d.Key))) {
+                var row=day.Value[0];
+                int? count=PublishedCount(Value(ReportCell(row,countColumn)));
+                if(!count.HasValue)continue;
+                // A completed reporting day enters the next day's total even when its published total omitted that day's work.
+                if(excluded(day.Key))count+=PublishedCount(Value(ReportCell(row,dailyColumn)))??0;
+                carry.PreviousDay=Math.Max(carry.PreviousDay??day.Key,day.Key);
+                carry.PreviousCount=Math.Max(carry.PreviousCount,count.Value);
+            }
+            List<XElement> published;
+            if(history.TryGetValue(reportDay,out published)) {
+                carry.PublishedCountForDay=PublishedCount(Value(ReportCell(published[0],countColumn)));
+                carry.PublishedDailyCount=excluded(reportDay)?0:PublishedCount(Value(ReportCell(published[0],dailyColumn)));
+            }
+            return carry;
+        }
+
+        static Tuple<double,string> PlannedReviewTotal(double? planned,double registered,string registerFormula,string planCell,Tuple<double,string> checkedTotal) {
+            double inferred=checkedTotal==null?registered:Math.Max(registered,checkedTotal.Item1);
+            string fallback=checkedTotal==null?registerFormula:"MAX("+registerFormula+","+checkedTotal.Item2+")";
+            return Tuple.Create(planned??inferred,"IF(ISNUMBER("+planCell+"),"+planCell+","+fallback+")");
         }
 
         void CopyReportCell(Grid grid,int row,int column,XElement cell) {
@@ -453,28 +489,21 @@ namespace ReviewMerge {
             Func<double,bool> keepStatistics=d=>keepReviews(d)||keepRemarks(d);
             var mainHistory=ReadPublishedRows(previous,top+3);
             var statsHistory=ReadPublishedRows(PreviousReport("Стат. по зам."),6);
-            int boxMinimum=0,boxedVolumeMinimum=0,volumeMinimum=0,fileMinimum=0;
+            var reviewBeforeDates=ReadReviewBeforeDates();
+            bool reviewBeforeReportDay=options.CarryForwardReviews&&options.ReviewTotalsBeforeReportDay;
+            var reviewCarries=new Dictionary<int,ReviewCarry[]>();
             if(options.CarryForwardReviews) {
-                // Retained dates and a prior publication of the report date set the lower bound.
-                Func<double,bool> eligible=day=>day==reportDay||keepReviews(day);
-                var publishedMain=mainHistory.Where(d=>eligible(d.Key)).Select(d=>d.Value[0]).ToList();
-                var publishedStats=statsHistory.Where(d=>eligible(d.Key)).Select(d=>d.Value[0]).ToList();
-                boxMinimum=PublishedReviewMinimum(publishedMain,8);
-                boxedVolumeMinimum=PublishedReviewMinimum(publishedMain,10);
-                volumeMinimum=Math.Max(boxedVolumeMinimum,PublishedReviewMinimum(publishedStats,7));
-                fileMinimum=PublishedReviewMinimum(publishedStats,5);
+                var summaryVolumes=ReadReviewCarry(mainHistory,keepReviews,reportDay,10,18,reviewBeforeDates.ContainsKey);
+                reviewCarries[2]=new[]{ReadReviewCarry(mainHistory,keepReviews,reportDay,8,16,reviewBeforeDates.ContainsKey)};
+                reviewCarries[3]=new[]{ReadReviewCarry(statsHistory,keepReviews,reportDay,7,15,reviewBeforeDates.ContainsKey),summaryVolumes};
+                reviewCarries[5]=new[]{ReadReviewCarry(statsHistory,keepReviews,reportDay,5,13,day=>false)};
+                reviewCarries[BoxedVolumes]=new[]{summaryVolumes};
             }
-            var reviewMinimums=new Dictionary<int,int> {{2,boxMinimum},{3,volumeMinimum},{5,fileMinimum},{BoxedVolumes,boxedVolumeMinimum}};
-            double? plannedVolumes=l.ReceivedVolumes;
-            double totalBoxes=l.ReceivedBoxes??Math.Max(l.BoxCount,boxMinimum);
-            double totalVolumes=plannedVolumes??Math.Max(l.Volumes.Count(v=>v.IsVolume),volumeMinimum);
-            string tb="IF(ISNUMBER('Справка по томам'!$B$1),'Справка по томам'!$B$1,"+AtLeast(RegisterBoxes(),boxMinimum)+")";
-            string planned="IF(ISNUMBER('Справка по томам'!$B$2),'Справка по томам'!$B$2,",inBox=","+range(39,vl)+",\"?*\"";
-            string tv=planned+AtLeast("COUNTIF("+isv+",1)",volumeMinimum)+")";
-            double summaryVolumeTotal=options.CountAllVolumes?totalVolumes:plannedVolumes??Math.Max(boxedVolumeMinimum,
-                l.Volumes.Count(v=>v.IsVolume&&v.Boxes.Count>0&&v.Date.HasValue&&v.Date.Value<=reportDay));
-            string summaryVolumeTotalFormula=options.CountAllVolumes?tv:
-                planned+AtLeast("COUNTIFS("+isv+",1,"+vd+",\">0\","+vd+",\"<=\"&"+cutoff+inBox+")",boxedVolumeMinimum)+")";
+            foreach(var entry in reviewBeforeDates.Where(d=>!keepReviews(d.Key)||!mainHistory.ContainsKey(d.Key)))entry.Value.Remove();
+            if(reviewBeforeReportDay)DefinedNames().Add(new XElement(N+"definedName",
+                new XAttribute("name",ReviewBeforeDatePrefix+asOf.ToString("yyyyMMdd",Inv)),new XAttribute("hidden",1),"1"));
+            Func<int,bool> boxOrVolume=kind=>kind==2||kind==3||kind==BoxedVolumes;
+            string inBox=","+range(39,vl)+",\"?*\"";
             var calendarDays=calendar.Concat(l.Blocks.Where(b=>b.Date.HasValue).Select(b=>b.Date.Value)).Concat(new[]{reportDay}).Distinct().OrderBy(d=>d).ToList();
             Func<Dictionary<double,List<XElement>>,Func<double,bool>,List<double>> reportDays=(history,keep)=> {
                 if(currentOnly)return history.Keys.Where(d=>d<reportDay).Concat(new[]{reportDay}).OrderBy(d=>d).ToList();
@@ -504,7 +533,6 @@ namespace ReviewMerge {
                 Func<int,bool> file=i=>inDay(dates[i])&&matches(StatKeyOfRaw(result.Rows[i].Values[8]));
                 Func<int,bool> dated=i=>inDay(l.Volumes[i].Date)&&matches(StatKeyOf(l.Volumes[i].Who));
                 Func<int,bool> volume=i=>l.Volumes[i].IsVolume&&dated(i);
-                if(kind==0)return Tuple.Create(totalBoxes,tb);if(kind==1)return Tuple.Create(summaryVolumeTotal,summaryVolumeTotalFormula);
                 if(kind==2){
                     var raw=l.Names.Values.Concat(l.People.Values).Where(n=>string.Equals(StatKeyOf(n),who,StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();if(who!=""&&raw.Count==0)raw.Add(who);
                     string formula=grouped?countFormula(dateCriteria(bd)+","+bf+","+otherOwners):who==""?countFormula(dateCriteria(bd)):
@@ -523,13 +551,48 @@ namespace ReviewMerge {
                 if(kind==20)return Tuple.Create((double)Enumerable.Range(0,result.Rows.Count).Count(i=>(who==""||string.Equals(StatKeyOfRaw(result.Rows[i].Values[8]),who,StringComparison.OrdinalIgnoreCase))&&!dates[i].HasValue&&Text(result.Rows[i].Values[8])!=""),"COUNTIFS("+fv+",1"+fwho+")-COUNTIFS("+fv+",1,"+fd+",\">0\""+fwho+")");
                 throw new InvalidOperationException("Неизвестный показатель свода: "+kind);
             };
-            Func<int,double,string,string,bool,Tuple<double,string>> metric=(kind,serial,day,who,daily)=> {
-                var value=registryMetric(kind,serial,day,who,daily);
-                int minimum;
-                if(serial==reportDay&&who==""&&!daily&&reviewMinimums.TryGetValue(kind,out minimum)&&minimum>0)
-                    return Tuple.Create(Math.Max(value.Item1,minimum),AtLeast(value.Item2,minimum));
-                return value;
+            Func<int,double,string,string,bool,Tuple<double,string>> reviewMetric=(kind,serial,day,who,daily)=> {
+                bool throughYesterday=serial==reportDay&&!daily&&reviewBeforeReportDay&&boxOrVolume(kind);
+                var value=throughYesterday?registryMetric(kind,serial-1,"("+day+"-1)",who,false):registryMetric(kind,serial,day,who,daily);
+                ReviewCarry[] carries;
+                if(serial!=reportDay||who!=""||daily||!reviewCarries.TryGetValue(kind,out carries))return value;
+                double count=value.Item1;
+                var formulas=new List<string>{value.Item2};
+                var today=throughYesterday?null:registryMetric(kind,serial,day,who,true);
+                foreach(var carry in carries) {
+                    if(carry.PreviousDay.HasValue) {
+                        double previousDay=carry.PreviousDay.Value;
+                        var before=registryMetric(kind,previousDay,previousDay.ToString(Inv),who,false);
+                        count=Math.Max(count,carry.PreviousCount+value.Item1-before.Item1);
+                        formulas.Add(carry.PreviousCount.ToString(Inv)+"+"+value.Item2+"-"+before.Item2);
+                    }
+                    if(carry.PublishedCountForDay.HasValue) {
+                        int published=carry.PublishedCountForDay.Value;
+                        if(throughYesterday) {
+                            published=Math.Max(0,published-carry.PublishedDailyCount.GetValueOrDefault());
+                            count=Math.Max(count,published);
+                            formulas.Add(published.ToString(Inv));
+                            continue;
+                        }
+                        double increase=carry.PublishedDailyCount.HasValue?Math.Max(0,today.Item1-carry.PublishedDailyCount.Value):0;
+                        count=Math.Max(count,published+increase);
+                        formulas.Add(published.ToString(Inv)+(carry.PublishedDailyCount.HasValue?
+                            "+MAX(0,"+today.Item2+"-"+carry.PublishedDailyCount.Value.ToString(Inv)+")":""));
+                    }
+                }
+                return formulas.Count==1?value:Tuple.Create(count,"MAX("+string.Join(",",formulas)+")");
             };
+            Func<int,Tuple<double,string>> checkTotal=kind=>reviewCarries.ContainsKey(kind)?reviewMetric(kind,reportDay,cutoff,"",false):null;
+            var plannedBoxes=PlannedReviewTotal(l.ReceivedBoxes,l.BoxCount,RegisterBoxes(),"'Справка по томам'!$B$1",checkTotal(2));
+            const string VolumePlanCell="'Справка по томам'!$B$2";
+            var plannedVolumes=PlannedReviewTotal(l.ReceivedVolumes,l.Volumes.Count(v=>v.IsVolume),"COUNTIF("+isv+",1)",VolumePlanCell,checkTotal(3));
+            var plannedSummaryVolumes=options.CountAllVolumes?plannedVolumes:PlannedReviewTotal(l.ReceivedVolumes,
+                l.Volumes.Count(v=>v.IsVolume&&v.Boxes.Count>0&&v.Date.HasValue&&v.Date.Value<=reportDay),
+                "COUNTIFS("+isv+",1,"+vd+",\">0\","+vd+",\"<=\"&"+cutoff+inBox+")",VolumePlanCell,checkTotal(BoxedVolumes));
+            double totalBoxes=plannedBoxes.Item1,totalVolumes=plannedVolumes.Item1,summaryVolumeTotal=plannedSummaryVolumes.Item1;
+            string tb=plannedBoxes.Item2,tv=plannedVolumes.Item2,summaryVolumeTotalFormula=plannedSummaryVolumes.Item2;
+            Func<int,double,string,string,bool,Tuple<double,string>> metric=(kind,serial,day,who,daily)=>
+                kind==0?plannedBoxes:kind==1?plannedSummaryVolumes:reviewMetric(kind,serial,day,who,daily);
             string black="FF000000",gold="FF996600",green="FF00B050",red="FFFF0000",blue="FF0070C0";
             int plain=RecreatedStyle(black,false),header=RecreatedStyle(black,true),heading=RecreatedStyle(black,false,table:false),title=RecreatedStyle(black,true,size:16,table:false);
             Action<Grid,List<string>,string,int> start=(g,merges,text,width)=>{g.Set(1,1,text,title);g.Heights[1]=32;g.Set(2,1,stageLabel+" ВСМ-1",heading);merges.Add("A1:"+MergeEngine.ExcelColumn(width)+"1");};
@@ -567,7 +630,7 @@ namespace ReviewMerge {
                             pair(main,r,4+j*2,j,serial,day,who,false,true,gray,denominator,denom);
                             double remaining=denominator-metric(checkedKind,serial,day,who,false).Item1;
                             string difference=MergeEngine.ExcelColumn(4+j*2)+r+"-"+MergeEngine.ExcelColumn(8+j*2)+r;
-                            if(serial==reportDay&&reviewMinimums[checkedKind]>0) {
+                            if(serial==reportDay&&reviewCarries.ContainsKey(checkedKind)) {
                                 remaining=Math.Max(0,remaining);
                                 difference="MAX(0,"+difference+")";
                             }
@@ -583,7 +646,8 @@ namespace ReviewMerge {
             // Volumes with remarks right above the table: checked up to the report date, resolved in «Замечания устранены», still being resolved.
             // Each is two lines of plain text over its block (Всего, Проверено, Осталось проверить), framed when the option says so.
             int printLast=mr-1;
-            var reviewers=l.Completed.Where(box=>box.Value<=reportDay).Select(box=>l.CompletedBy[box.Key])
+            double footerDay=reviewBeforeReportDay?reportDay-1:reportDay;
+            var reviewers=l.Completed.Where(box=>box.Value<=footerDay).Select(box=>l.CompletedBy[box.Key])
                 .GroupBy(name=>l.EarlierReviewerKeys.Contains(StatKeyOf(name))?OtherReviewersKey:StatKeyOf(name),StringComparer.OrdinalIgnoreCase)
                 .Select(grouped=>Tuple.Create(grouped.Key==OtherReviewersKey?OtherReviewersLabel:grouped.OrderByDescending(Rules.Fullness).First(),(double)grouped.Count(),
                     metric(2,reportDay,cutoff,grouped.Key,false).Item2))

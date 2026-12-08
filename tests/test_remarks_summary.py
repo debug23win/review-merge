@@ -263,19 +263,41 @@ for keep_remarks in (False, True):
         expected_checks = (7,42) if keep_reviews else (1,1)
         assert (w[archive]['H8'].value,w[archive]['J8'].value)==expected_checks
         current = next(c.row for c in w[archive]['B'] if c.value == report_date)
-        assert tuple(w[archive].cell(current,c).value for c in (8,10,16,18)) == ((7,42,1,1) if keep_reviews else (2,2,1,1))
+        assert tuple(w[archive].cell(current,c).value for c in (8,10,16,18)) == ((8,43,1,1) if keep_reviews else (2,2,1,1))
         assert w[archive].cell(current,12).value>=0 and w[archive].cell(current,14).value>=0
         work = w['Итоги работы']
         total = next(c.column for c in work[4] if c.value=='ВСЕГО')
         assert (work.cell(7,total).value,work.cell(7,total+1).value)==expected_checks
-        assert (work.cell(6,total).value,work.cell(6,total+1).value)==((7,42) if keep_reviews else (2,2))
+        assert (work.cell(6,total).value,work.cell(6,total+1).value)==((8,43) if keep_reviews else (2,2))
         stats = w['Стат. по зам.']
         assert tuple(stats[c].value for c in ('C6','E6','G6')) == ((50,42,42) if keep_reviews else (2,1,1))
         current = next(c.row for c in stats['B'] if c.value == report_date)
-        assert tuple(stats.cell(current,c).value for c in (5,7,13,15)) == ((42,42,1,1) if keep_reviews else (2,2,1,1))
+        assert tuple(stats.cell(current,c).value for c in (5,7,13,15)) == ((43,43,1,1) if keep_reviews else (2,2,1,1))
         assert (stats['I6'].value,stats['K6'].value)==((8,9) if keep_remarks else (1,1))
         assert w['Стат. по типам']['C6'].value==(7 if keep_remarks else 1)
         w.close()
+
+# For boxes and volumes the report can show the previous day's accumulated total, with today's work separately.
+lagged=B/'review-totals-before-report-day.xlsx'
+shutil.copy(period,lagged)
+review_flag='--carry-forward-reviews'
+before_report_flag='--review-totals-before-report-day'
+for previous_day in (False,True,False,True):
+    flags=[review_flag,'--report-date-for-new']+([before_report_flag] if previous_day else [])
+    build(lagged,incoming,*flags,date=f'{report_date:%Y-%m-%d}')
+    w=load_workbook(lagged,data_only=True)
+    current=next(row for row in w[archive].values if row[1]==report_date)
+    assert (current[7],current[9],current[15],current[17])==((7,42,1,1) if previous_day else (8,43,1,1))
+    stats=next(row for row in w['Стат. по зам.'].values if row[1]==report_date)
+    assert (stats[4],stats[6],stats[12],stats[14])==(43,42 if previous_day else 43,1,1)
+    w.close()
+next_report=report_date+timedelta(days=1)
+build(lagged,review_flag,before_report_flag,'--recalculate-history',date=f'{next_report:%Y-%m-%d}')
+w=load_workbook(lagged,data_only=True)
+current=next(row for row in w[archive].values if row[1]==next_report)
+assert (current[7],current[9],current[15],current[17])==(8,43,0,0)
+w.close()
+
 direct = B/'carry-with-source-dates.xlsx'
 shutil.copy(period,direct)
 build(direct, incoming, switch, date=f'{report_date:%Y-%m-%d}')
@@ -326,7 +348,7 @@ for day in (2,3):
     stats.cell(row,11,40+day)
 w.save(dated_carry)
 w.close()
-for current_minimum in ((42,42),(43,44)):
+for current_minimum in ((44,44),(45,46)):
     build(dated_carry,switch,'--carry-forward-reviews','--carry-forward-before=2026-10-03',
           '--reviewers-since=2026-10-04','--recalculate-history',date='2026-10-04')
     assert remarks(dated_carry,sheet=archive)==['Всего\nзамечаний: 12','Устранено\nзамечаний: 3','Устраняется\nзамечаний: 9']
@@ -337,13 +359,13 @@ for current_minimum in ((42,42),(43,44)):
     totals = {row[1].day:row[10] for row in w['Стат. по зам.'].values if isinstance(row[1],datetime)}
     assert totals == {2:42,3:11,4:12},totals
     w.close()
-    if current_minimum==(42,42):
+    if current_minimum==(44,44):
         w=load_workbook(dated_carry)
         s=w[archive]
         day=next(c.row for c in s['B'] if c.value==datetime(2026,10,4))
         assert 'MAX(COUNTIFS(' in s.cell(day,8).value and 'MAX(' not in s.cell(day,16).value
-        s.cell(day,8,43)
-        s.cell(day,10,44)
+        s.cell(day,8,45)
+        s.cell(day,10,46)
         w.save(dated_carry)
         w.close()
 

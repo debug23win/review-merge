@@ -64,6 +64,7 @@ namespace ReviewMerge {
         public bool CountAllVolumes, CountBrochuresAsVolumes;
         public string BrochureSuffixes;
         public bool CarryForwardRemarks, CarryForwardReviews;
+        public bool ReviewTotalsBeforeReportDay;
         public DateTime? CarryForwardBefore;
         public DateTime? ReportReviewersSince;
         public bool LightweightSummary=true;

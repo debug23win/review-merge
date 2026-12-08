@@ -54,7 +54,7 @@ class UiTest {
             using(var dialog=(Form)Activator.CreateInstance(type,new object[]{rd,archiveTitle})) {
                 dialog.Show(f);Pump();
                 var options=ControlsIn(dialog).OfType<CheckBox>().ToList();
-                if(options.Count!=(rd?3:10))errors.Add("settings flags count "+options.Count);
+                if(options.Count!=(rd?3:11))errors.Add("settings flags count "+options.Count);
                 foreach(var option in options) {
                     if(!option.Visible||!Inside(option)||option.Width<option.PreferredSize.Width)
                         errors.Add("settings flag clipped "+option.Text+" "+option.Bounds);
@@ -64,11 +64,14 @@ class UiTest {
                 if(!rd&&dates.Count==2) {
                     var carryDate=dates.Single(d=>d.AccessibleName=="Дата отсечки переноса итогов");
                     var carryFlags=options.Where(c=>c.Text.StartsWith("Переносить итоги ")).ToList();
+                    var previousDay=options.Single(c=>c.Text=="Короба и тома накопительно до даты свода");
                     foreach(var flag in carryFlags)flag.Checked=false;
                     if(carryDate.Enabled)errors.Add("carry cutoff enabled without carry flags");
+                    if(previousDay.Enabled||previousDay.Checked)errors.Add("previous day option enabled by default");
                     foreach(var flag in carryFlags) {
                         flag.Checked=true;
                         if(!carryDate.Enabled)errors.Add("carry cutoff unavailable for "+flag.Text);
+                        if(previousDay.Enabled!=(flag.Text=="Переносить итоги проверки"))errors.Add("invalid previous day option availability");
                         flag.Checked=false;
                     }
                 }

@@ -31,8 +31,9 @@ namespace ReviewMerge {
                     // Options of the batch mode answer every question with "yes": --match-surnames merges people with one surname, --fill-incomplete fills the remaining rows of partly checked boxes.
                     const string noLightweightSummary="--no-lightweight-summary", reportDateForNew="--report-date-for-new", carryReviews="--carry-forward-reviews";
                     const string brochuresAsVolumes="--brochures-as-volumes";
+                    const string reviewsBeforeReportDay="--review-totals-before-report-day";
                     bool useReportDate=args.Contains(reportDateForNew);
-                    string[] switches={"--current-date-for-new","--match-surnames","--fill-incomplete","--convert-marks","--keep-legacy-columns","--keep-legacy-report","--remarks-with-borders","--remarks-without-borders","--recalculate-history","--rd","--notes-as-remarks","--notes-not-remarks","--update-existing-reviews","--count-all-volumes","--carry-forward-remarks",noLightweightSummary,reportDateForNew,carryReviews,brochuresAsVolumes};
+                    string[] switches={"--current-date-for-new","--match-surnames","--fill-incomplete","--convert-marks","--keep-legacy-columns","--keep-legacy-report","--remarks-with-borders","--remarks-without-borders","--recalculate-history","--rd","--notes-as-remarks","--notes-not-remarks","--update-existing-reviews","--count-all-volumes","--carry-forward-remarks",noLightweightSummary,reportDateForNew,carryReviews,brochuresAsVolumes,reviewsBeforeReportDay};
                     var options=new MergeOptions{CurrentDateForNewReviews=useReportDate||args.Contains(switches[0]),MatchSurnames=args.Contains(switches[1]),KeepLegacyColumns=args.Contains(switches[4]),KeepLegacyReport=args.Contains(switches[5]),RemarksWithBorders=args.Contains(switches[6]),RecalculateHistory=args.Contains(switches[8]),Rd=args.Contains(switches[9]),UpdateExistingReviews=args.Contains(switches[12]),CountAllVolumes=args.Contains(switches[13])};
                     // «Примечание» as a remark: PD yes and RD no unless a switch says otherwise; --rd-base=файл.xlsx updates «Ведомость» from «База» (empty: no base).
                     if(args.Contains(switches[10]))options.NotesAsRemarks=true;if(args.Contains(switches[11]))options.NotesAsRemarks=false;
@@ -45,6 +46,7 @@ namespace ReviewMerge {
                     options.BrochureSuffixes=SummarySwitch(ref args,"--brochure-suffixes=");
                     options.CarryForwardRemarks=args.Contains(switches[14]);
                     options.CarryForwardReviews=args.Contains(carryReviews);
+                    options.ReviewTotalsBeforeReportDay=args.Contains(reviewsBeforeReportDay);
                     string carryBefore=SummarySwitch(ref args,"--carry-forward-before=");
                     if(carryBefore!=null&&!options.Rd)options.CarryForwardBefore=InputDate(carryBefore);
                     string reviewersSince=SummarySwitch(ref args,"--reviewers-since=");
@@ -53,7 +55,7 @@ namespace ReviewMerge {
                     options.Pdf=PdfSwitches(ref args);
                     args=args.Where(a=>!switches.Contains(a)).ToArray();
                     // Working documentation (--rd) may be built from the consolidated book alone: the reports are calculated again.
-                    if (args.Length < (options.Rd ? 4 : 5)) throw new ArgumentException("--batch результат.xlsx yyyy-MM-dd основной-лист файл1.xlsx [файл2.xlsx ...] [--rd] [--rd-base=база.xlsx] [--summary-sheet=имя] [--notes-as-remarks|--notes-not-remarks] [--current-date-for-new|--report-date-for-new] [--match-surnames] [--fill-incomplete] [--convert-marks] [--remarks-with-borders] [--recalculate-history] [--summary-title=текст] [--update-existing-reviews] [--count-all-volumes] [--brochures-as-volumes] [--brochure-suffixes=суффиксы] [--carry-forward-remarks] [--carry-forward-reviews] [--carry-forward-before=yyyy-MM-dd] [--reviewers-since=yyyy-MM-dd] [--no-lightweight-summary] [--pdf-paper=A4|A4-landscape|A3|A3-landscape] [--pdf-combined] [--pdf-name=…] [--pdf-name-summary=…] [--pdf-name-work=…]");
+                    if (args.Length < (options.Rd ? 4 : 5)) throw new ArgumentException("--batch результат.xlsx yyyy-MM-dd основной-лист файл1.xlsx [файл2.xlsx ...] [--rd] [--rd-base=база.xlsx] [--summary-sheet=имя] [--notes-as-remarks|--notes-not-remarks] [--current-date-for-new|--report-date-for-new] [--match-surnames] [--fill-incomplete] [--convert-marks] [--remarks-with-borders] [--recalculate-history] [--summary-title=текст] [--update-existing-reviews] [--count-all-volumes] [--brochures-as-volumes] [--brochure-suffixes=суффиксы] [--carry-forward-remarks] [--carry-forward-reviews] [--review-totals-before-report-day] [--carry-forward-before=yyyy-MM-dd] [--reviewers-since=yyyy-MM-dd] [--no-lightweight-summary] [--pdf-paper=A4|A4-landscape|A3|A3-landscape] [--pdf-combined] [--pdf-name=…] [--pdf-name-summary=…] [--pdf-name-work=…]");
                     DateTime date = InputDate(args[2]);
                     if(useReportDate)options.NewReviewDate=date;
                     var sources = args.Skip(4).Select(a => InputFile(a, "проверяющего")).ToList();
@@ -366,6 +368,7 @@ namespace ReviewMerge {
             }
             options.CarryForwardRemarks=!rd&&UserSettings.GetFlag("CarryForwardRemarks",false);
             options.CarryForwardReviews=!rd&&UserSettings.GetFlag("CarryForwardReviews",false);
+            options.ReviewTotalsBeforeReportDay=!rd&&UserSettings.GetFlag("ReviewTotalsBeforeReportDay",false);
             if(!rd)options.CarryForwardBefore=UserSettings.GetDate("CarryForwardBefore");
             if(!rd)options.ReportReviewersSince=UserSettings.GetDate("ReportReviewersSince");
             options.LightweightSummary=UserSettings.GetFlag("LightweightSummary",true);
@@ -561,12 +564,18 @@ namespace ReviewMerge {
                 AddFlag(list,"CarryForwardRemarks","Переносить итоги замечаний",false,
                     "Сохраняет опубликованные значения замечаний и прибавляет изменения за отчётный период.");
                 AddFlag(list,"CarryForwardReviews","Переносить итоги проверки",false,
-                    "Сохраняет опубликованные показатели за прошлые даты. Общие итоги на дату свода будут не ниже сохранённых.");
+                    "Сохраняет опубликованные показатели и прибавляет новые проверки за отчётный период.");
+                AddFlag(list,"ReviewTotalsBeforeReportDay","Короба и тома накопительно до даты свода",false,
+                    "В накопительный итог входят проверки по предыдущий день. Проверки в дату свода отображаются в колонках «Проверено за сутки».");
                 AddDateSetting(list,carryBefore,"CarryForwardBefore","Дата отсечки переноса итогов",
                     "Выбранные показатели переносятся за дни до этой даты. Начиная с неё данные пересчитываются по реестру.");
                 var carryRemarks=flags["CarryForwardRemarks"];
                 var carryReviews=flags["CarryForwardReviews"];
-                EventHandler updateCarryBefore=(sender,e)=>carryBefore.Enabled=carryRemarks.Checked||carryReviews.Checked;
+                var reviewsBeforeReportDay=flags["ReviewTotalsBeforeReportDay"];
+                EventHandler updateCarryBefore=(sender,e)=> {
+                    carryBefore.Enabled=carryRemarks.Checked||carryReviews.Checked;
+                    reviewsBeforeReportDay.Enabled=carryReviews.Checked;
+                };
                 carryRemarks.CheckedChanged+=updateCarryBefore;
                 carryReviews.CheckedChanged+=updateCarryBefore;
                 updateCarryBefore(this,EventArgs.Empty);
