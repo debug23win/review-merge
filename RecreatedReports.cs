@@ -215,9 +215,9 @@ namespace ReviewMerge {
                 var row=day.Value[0];
                 int? count=PublishedCount(Value(ReportCell(row,countColumn)));
                 if(!count.HasValue)continue;
-                // A completed reporting day enters the next day's total even when its published total omitted that day's work.
-                if(excluded(day.Key))count+=PublishedCount(Value(ReportCell(row,dailyColumn)))??0;
-                carry.PreviousDay=Math.Max(carry.PreviousDay??day.Key,day.Key);
+                // The saved cumulative value covers work through this date.
+                double through=excluded(day.Key)?day.Key-1:day.Key;
+                carry.PreviousDay=Math.Max(carry.PreviousDay??through,through);
                 carry.PreviousCount=Math.Max(carry.PreviousCount,count.Value);
             }
             List<XElement> published;
@@ -591,8 +591,21 @@ namespace ReviewMerge {
                 "COUNTIFS("+isv+",1,"+vd+",\">0\","+vd+",\"<=\"&"+cutoff+inBox+")",VolumePlanCell,checkTotal(BoxedVolumes));
             double totalBoxes=plannedBoxes.Item1,totalVolumes=plannedVolumes.Item1,summaryVolumeTotal=plannedSummaryVolumes.Item1;
             string tb=plannedBoxes.Item2,tv=plannedVolumes.Item2,summaryVolumeTotalFormula=plannedSummaryVolumes.Item2;
-            Func<int,double,string,string,bool,Tuple<double,string>> metric=(kind,serial,day,who,daily)=>
-                kind==0?plannedBoxes:kind==1?plannedSummaryVolumes:reviewMetric(kind,serial,day,who,daily);
+            Func<int,double,string,string,bool,Tuple<double,string>> metric=(kind,serial,day,who,daily)=> {
+                if(kind==0)return plannedBoxes;
+                if(kind==1)return plannedSummaryVolumes;
+                int accumulated=kind==9?3:kind;
+                if(!reviewBeforeReportDay||serial!=reportDay||!daily||!boxOrVolume(accumulated))
+                    return reviewMetric(kind,serial,day,who,daily);
+                var priorCarries=reviewCarries[accumulated].Where(c=>c.PreviousDay.HasValue).ToList();
+                if(priorCarries.Count==0)return Tuple.Create(0.0,"0");
+                var current=reviewMetric(accumulated,serial,day,who,false);
+                double previousDay=priorCarries.Max(c=>c.PreviousDay.Value);
+                int published=priorCarries.Max(c=>c.PreviousCount);
+                var baseline=who==""?Tuple.Create((double)published,published.ToString(Inv)):
+                    registryMetric(accumulated,previousDay,previousDay.ToString(Inv),who,false);
+                return Tuple.Create(Math.Max(0,current.Item1-baseline.Item1),"MAX(0,"+current.Item2+"-"+baseline.Item2+")");
+            };
             string black="FF000000",gold="FF996600",green="FF00B050",red="FFFF0000",blue="FF0070C0";
             int plain=RecreatedStyle(black,false),header=RecreatedStyle(black,true),heading=RecreatedStyle(black,false,table:false),title=RecreatedStyle(black,true,size:16,table:false);
             Action<Grid,List<string>,string,int> start=(g,merges,text,width)=>{g.Set(1,1,text,title);g.Heights[1]=32;g.Set(2,1,stageLabel+" ВСМ-1",heading);merges.Add("A1:"+MergeEngine.ExcelColumn(width)+"1");};

@@ -277,7 +277,7 @@ for keep_remarks in (False, True):
         assert w['Стат. по типам']['C6'].value==(7 if keep_remarks else 1)
         w.close()
 
-# For boxes and volumes the report can show the previous day's accumulated total, with today's work separately.
+# In this mode the daily figures reconcile to the change in the accumulated report figures.
 lagged=B/'review-totals-before-report-day.xlsx'
 shutil.copy(period,lagged)
 review_flag='--carry-forward-reviews'
@@ -287,15 +287,15 @@ for previous_day in (False,True,False,True):
     build(lagged,incoming,*flags,date=f'{report_date:%Y-%m-%d}')
     w=load_workbook(lagged,data_only=True)
     current=next(row for row in w[archive].values if row[1]==report_date)
-    assert (current[7],current[9],current[15],current[17])==((7,42,1,1) if previous_day else (8,43,1,1))
+    assert (current[7],current[9],current[15],current[17])==((7,42,0,0) if previous_day else (8,43,1,1))
     stats=next(row for row in w['Стат. по зам.'].values if row[1]==report_date)
-    assert (stats[4],stats[6],stats[12],stats[14])==(43,42 if previous_day else 43,1,1)
+    assert (stats[4],stats[6],stats[12],stats[14])==((43,42,1,0) if previous_day else (43,43,1,1))
     w.close()
 next_report=report_date+timedelta(days=1)
 build(lagged,review_flag,before_report_flag,'--recalculate-history',date=f'{next_report:%Y-%m-%d}')
 w=load_workbook(lagged,data_only=True)
 current=next(row for row in w[archive].values if row[1]==next_report)
-assert (current[7],current[9],current[15],current[17])==(8,43,0,0)
+assert (current[7],current[9],current[15],current[17])==(8,43,1,1)
 w.close()
 
 direct = B/'carry-with-source-dates.xlsx'
