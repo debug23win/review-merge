@@ -190,6 +190,14 @@ namespace ReviewMerge {
             return row.Elements(N+"c").FirstOrDefault(cell=>Column((string)cell.Attribute("r"))==column);
         }
 
+        int PublishedReviewMinimum(IEnumerable<XElement> rows,int column) {
+            return rows.Select(row=>PublishedCount(Value(ReportCell(row,column)))??0).DefaultIfEmpty(0).Max();
+        }
+
+        static string AtLeast(string formula,int minimum) {
+            return minimum>0?"MAX("+formula+","+minimum.ToString(Inv)+")":formula;
+        }
+
         void CopyReportCell(Grid grid,int row,int column,XElement cell) {
             if(cell==null)return;
             var cache=cell.Element(N+"v");
@@ -428,15 +436,9 @@ namespace ReviewMerge {
             string bd="'Справка по томам'!"+LocalRange(6,l.ManifestStart,l.ManifestEnd),bf="'Справка по томам'!"+LocalRange(8,l.ManifestStart,l.ManifestEnd);
             string cutoff="'Справка по томам'!$"+MergeEngine.ExcelColumn(h+1)+"$1";
             Func<string,string> exact=s=>Literal(EscapeCriterion(s));
-            double? plannedVolumes=l.ReceivedVolumes;
-            double totalBoxes=l.ReceivedBoxes??l.BoxCount,totalVolumes=plannedVolumes??l.Volumes.Count(v=>v.IsVolume);
-            string tb="IF(ISNUMBER('Справка по томам'!$B$1),'Справка по томам'!$B$1,"+RegisterBoxes()+")";
-            string planned="IF(ISNUMBER('Справка по томам'!$B$2),'Справка по томам'!$B$2,",inBox=","+range(39,vl)+",\"?*\"";
-            string tv=planned+"COUNTIF("+isv+",1))";
             const int BoxedVolumes=21;
+            const int top=5;
             int summaryVolumeKind=options.CountAllVolumes?3:BoxedVolumes;
-            double summaryVolumeTotal=options.CountAllVolumes?totalVolumes:plannedVolumes??l.Volumes.Count(v=>v.IsVolume&&v.Boxes.Count>0&&v.Date.HasValue&&v.Date.Value<=asOf.ToOADate());
-            string summaryVolumeTotalFormula=options.CountAllVolumes?tv:planned+"COUNTIFS("+isv+",1,"+vd+",\">0\","+vd+",\"<=\"&"+cutoff+inBox+"))";
             // Membership is based on a fully checked volume anywhere in the history, not
             // activity on the selected day. Standalone IULs and incomplete volumes do not qualify.
             var people=l.Volumes.Where(v=>v.IsVolume&&v.Date.HasValue&&v.Date.Value>0).Select(v=>StatKeyOf(v.Who)).Where(n=>n!="").Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n=>n,StringComparer.CurrentCulture).ToList();
@@ -449,6 +451,30 @@ namespace ReviewMerge {
             Func<double,bool> keepReviews=d=>keepPublished(options.CarryForwardReviews,d);
             Func<double,bool> keepRemarks=d=>keepPublished(options.CarryForwardRemarks,d);
             Func<double,bool> keepStatistics=d=>keepReviews(d)||keepRemarks(d);
+            var mainHistory=ReadPublishedRows(previous,top+3);
+            var statsHistory=ReadPublishedRows(PreviousReport("Стат. по зам."),6);
+            int boxMinimum=0,boxedVolumeMinimum=0,volumeMinimum=0,fileMinimum=0;
+            if(options.CarryForwardReviews) {
+                // Retained dates and a prior publication of the report date set the lower bound.
+                Func<double,bool> eligible=day=>day==reportDay||keepReviews(day);
+                var publishedMain=mainHistory.Where(d=>eligible(d.Key)).Select(d=>d.Value[0]).ToList();
+                var publishedStats=statsHistory.Where(d=>eligible(d.Key)).Select(d=>d.Value[0]).ToList();
+                boxMinimum=PublishedReviewMinimum(publishedMain,8);
+                boxedVolumeMinimum=PublishedReviewMinimum(publishedMain,10);
+                volumeMinimum=Math.Max(boxedVolumeMinimum,PublishedReviewMinimum(publishedStats,7));
+                fileMinimum=PublishedReviewMinimum(publishedStats,5);
+            }
+            var reviewMinimums=new Dictionary<int,int> {{2,boxMinimum},{3,volumeMinimum},{5,fileMinimum},{BoxedVolumes,boxedVolumeMinimum}};
+            double? plannedVolumes=l.ReceivedVolumes;
+            double totalBoxes=l.ReceivedBoxes??Math.Max(l.BoxCount,boxMinimum);
+            double totalVolumes=plannedVolumes??Math.Max(l.Volumes.Count(v=>v.IsVolume),volumeMinimum);
+            string tb="IF(ISNUMBER('Справка по томам'!$B$1),'Справка по томам'!$B$1,"+AtLeast(RegisterBoxes(),boxMinimum)+")";
+            string planned="IF(ISNUMBER('Справка по томам'!$B$2),'Справка по томам'!$B$2,",inBox=","+range(39,vl)+",\"?*\"";
+            string tv=planned+AtLeast("COUNTIF("+isv+",1)",volumeMinimum)+")";
+            double summaryVolumeTotal=options.CountAllVolumes?totalVolumes:plannedVolumes??Math.Max(boxedVolumeMinimum,
+                l.Volumes.Count(v=>v.IsVolume&&v.Boxes.Count>0&&v.Date.HasValue&&v.Date.Value<=reportDay));
+            string summaryVolumeTotalFormula=options.CountAllVolumes?tv:
+                planned+AtLeast("COUNTIFS("+isv+",1,"+vd+",\">0\","+vd+",\"<=\"&"+cutoff+inBox+")",boxedVolumeMinimum)+")";
             var calendarDays=calendar.Concat(l.Blocks.Where(b=>b.Date.HasValue).Select(b=>b.Date.Value)).Concat(new[]{reportDay}).Distinct().OrderBy(d=>d).ToList();
             Func<Dictionary<double,List<XElement>>,Func<double,bool>,List<double>> reportDays=(history,keep)=> {
                 if(currentOnly)return history.Keys.Where(d=>d<reportDay).Concat(new[]{reportDay}).OrderBy(d=>d).ToList();
@@ -464,7 +490,7 @@ namespace ReviewMerge {
             string otherKeys="'Справка по томам'!"+LocalRange(h+45,otherStart,otherStart+Math.Max(1,l.EarlierReviewerKeys.Count)-1);
             string otherOwners="'Справка по томам'!"+LocalRange(h+46,otherStart,otherStart+Math.Max(1,l.EarlierBoxOwners.Count)-1);
             Func<double,string,Tuple<double,string>> carriedRemarkTotal=null;
-            Func<int,double,string,string,bool,Tuple<double,string>> metric=(kind,serial,day,who,daily)=> {
+            Func<int,double,string,string,bool,Tuple<double,string>> registryMetric=(kind,serial,day,who,daily)=> {
                 if(kind==7&&carriedRemarkTotal!=null&&who==""&&!daily&&
                     (serial==reportDay||carryCutoff.HasValue&&serial>=carryCutoff.Value&&serial<reportDay))
                     return carriedRemarkTotal(serial,serial==reportDay?cutoff:day);
@@ -497,6 +523,13 @@ namespace ReviewMerge {
                 if(kind==20)return Tuple.Create((double)Enumerable.Range(0,result.Rows.Count).Count(i=>(who==""||string.Equals(StatKeyOfRaw(result.Rows[i].Values[8]),who,StringComparison.OrdinalIgnoreCase))&&!dates[i].HasValue&&Text(result.Rows[i].Values[8])!=""),"COUNTIFS("+fv+",1"+fwho+")-COUNTIFS("+fv+",1,"+fd+",\">0\""+fwho+")");
                 throw new InvalidOperationException("Неизвестный показатель свода: "+kind);
             };
+            Func<int,double,string,string,bool,Tuple<double,string>> metric=(kind,serial,day,who,daily)=> {
+                var value=registryMetric(kind,serial,day,who,daily);
+                int minimum;
+                if(serial==reportDay&&who==""&&!daily&&reviewMinimums.TryGetValue(kind,out minimum)&&minimum>0)
+                    return Tuple.Create(Math.Max(value.Item1,minimum),AtLeast(value.Item2,minimum));
+                return value;
+            };
             string black="FF000000",gold="FF996600",green="FF00B050",red="FFFF0000",blue="FF0070C0";
             int plain=RecreatedStyle(black,false),header=RecreatedStyle(black,true),heading=RecreatedStyle(black,false,table:false),title=RecreatedStyle(black,true,size:16,table:false);
             Action<Grid,List<string>,string,int> start=(g,merges,text,width)=>{g.Set(1,1,text,title);g.Heights[1]=32;g.Set(2,1,stageLabel+" ВСМ-1",heading);merges.Add("A1:"+MergeEngine.ExcelColumn(width)+"1");};
@@ -513,12 +546,10 @@ namespace ReviewMerge {
             WritePdSummaryHeading(main,mm,previous,asOf,RecreatedStyle(black,true,size:14,table:false,centeredTitle:true),
                 RecreatedStyle(black,true,table:false),heading);
             // Row 4 holds the volumes with remarks; the table header takes rows 5-7, the dates start at row 8.
-            const int top=5;
             for(int c=1;c<=3;c++){main.Set(top,c,new[]{"Этап","Дата / проверяющий","Время"}[c-1],header);mm.Add(MergeEngine.ExcelColumn(c)+top+":"+MergeEngine.ExcelColumn(c)+(top+2));}
             for(int b=0;b<4;b++){int c=4+4*b;string color=new[]{gold,green,red,blue}[b];int st=RecreatedStyle(color,true);main.Set(top,c,new[]{"Всего","Проверено","Осталось проверить","Проверено за сутки"}[b],st);mm.Add(MergeEngine.ExcelColumn(c)+top+":"+MergeEngine.ExcelColumn(c+3)+top);for(int j=0;j<2;j++){int p=c+2*j;main.Set(top+1,p,j==0?"коробов":"томов",st);mm.Add(MergeEngine.ExcelColumn(p)+(top+1)+":"+MergeEngine.ExcelColumn(p+1)+(top+1));main.Set(top+2,p,"Шт.",st);main.Set(top+2,p+1,"%",st);}}
             main.Heights[top]=32;main.Heights[top+1]=30;main.Heights[top+2]=26;int mr=top+3,di=0;
             // Reviewers of the last date of the report are expanded; earlier and future dates stay collapsed.
-            var mainHistory=ReadPublishedRows(previous,top+3);
             var mainDays=reportDays(mainHistory,keepReviews);
             foreach(double serial in mainDays){int summary=mr;bool gray=di++%2==1;
                 var published=keepReviews(serial)?publishedRows(mainHistory,serial):null;
@@ -535,7 +566,12 @@ namespace ReviewMerge {
                         if(summaryRow){
                             pair(main,r,4+j*2,j,serial,day,who,false,true,gray,denominator,denom);
                             double remaining=denominator-metric(checkedKind,serial,day,who,false).Item1;
-                            int c=12+j*2;main.Set(r,c,serial>asOf.ToOADate()?(object)"":remaining,RecreatedStyle(red,true,1,gray),"IF("+day+">"+cutoff+",\"\","+MergeEngine.ExcelColumn(4+j*2)+r+"-"+MergeEngine.ExcelColumn(8+j*2)+r+")");main.Set(r,c+1,serial>asOf.ToOADate()?(object)"":denominator>0?remaining/denominator*100:0,RecreatedStyle(red,true,RecreatedDecimal,gray,size:10),"IF("+day+">"+cutoff+",\"\",IFERROR("+MergeEngine.ExcelColumn(c)+r+"/("+denom+")*100,0))");
+                            string difference=MergeEngine.ExcelColumn(4+j*2)+r+"-"+MergeEngine.ExcelColumn(8+j*2)+r;
+                            if(serial==reportDay&&reviewMinimums[checkedKind]>0) {
+                                remaining=Math.Max(0,remaining);
+                                difference="MAX(0,"+difference+")";
+                            }
+                            int c=12+j*2;main.Set(r,c,serial>asOf.ToOADate()?(object)"":remaining,RecreatedStyle(red,true,1,gray),"IF("+day+">"+cutoff+",\"\","+difference+")");main.Set(r,c+1,serial>asOf.ToOADate()?(object)"":denominator>0?remaining/denominator*100:0,RecreatedStyle(red,true,RecreatedDecimal,gray,size:10),"IF("+day+">"+cutoff+",\"\",IFERROR("+MergeEngine.ExcelColumn(c)+r+"/("+denom+")*100,0))");
                         }else foreach(int c in new[]{4+j*2,5+j*2,12+j*2,13+j*2})main.Set(r,c,null,RecreatedStyle(black,false,0,gray));
                     }for(int b=0;b<4;b++)colorCells(main,r,4+b*4,7+b*4,new[]{gold,green,red,blue}[b]);
                     if(published!=null)CopyReportCells(main,r,published[n+1],2,19);
@@ -596,7 +632,7 @@ namespace ReviewMerge {
             foreach(bool types in new[]{true,false}){var g=new Grid();var merges=new List<string>();int width=types?22:16;string tab=types?"Стат. по типам":"Стат. по зам.";start(g,merges,types?"КОЛИЧЕСТВО ЗАМЕЧАНИЙ ПО ТИПАМ":"СТАТИСТИКА ПО ЗАМЕЧАНИЯМ",width);
                 g.Set(4,1,"Этап",header);g.Set(4,2,"Дата / проверяющий",header);merges.Add("A4:A5");merges.Add("B4:B5");string[] labels=types?typeNames:statNames;
                 for(int i=0;i<labels.Length;i++){int c=3+2*i;g.Set(4,c,labels[i],header);g.Set(5,c,"Шт.",header);g.Set(5,c+1,"%",header);merges.Add(MergeEngine.ExcelColumn(c)+"4:"+MergeEngine.ExcelColumn(c+1)+"4");}g.Heights[4]=92;g.Heights[5]=26;
-                var history=ReadPublishedRows(PreviousReport(tab),6);
+                var history=types?ReadPublishedRows(PreviousReport(tab),6):statsHistory;
                 var statDays=reportDays(history,types?keepRemarks:keepStatistics);
                 int row=6,index=0;foreach(double serial in statDays){int summary=row;bool gray=index++%2==1;
                 var published=publishedRows(history,serial);

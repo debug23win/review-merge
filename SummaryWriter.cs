@@ -113,9 +113,8 @@ namespace ReviewMerge {
         }
 
         string BrochureGrouping() {
-            if(!options.CountBrochuresAsVolumes)return null;
-            string markers=string.Join(";",Rules.BrochureMarkers(options.BrochureSuffixes));
-            using(var hash=SHA256.Create())return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(markers)));
+            string rule=(options.CountBrochuresAsVolumes?"separate":"grouped")+"|"+string.Join(";",Rules.BrochureMarkers(options.BrochureSuffixes));
+            using(var hash=SHA256.Create())return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(rule)));
         }
 
         void SaveRemarkSnapshot(RemarksSnapshot snapshot) {
@@ -132,7 +131,7 @@ namespace ReviewMerge {
             WriteRemarkSnapshot(names,RemarksSnapshotName,snapshot);
         }
 
-        static int? RemarkNumber(object value) {
+        static int? PublishedCount(object value) {
             string text=Text(value);
             int colon=text.LastIndexOf(':');
             if(colon>=0)text=text.Substring(colon+1);
@@ -144,13 +143,13 @@ namespace ReviewMerge {
             var total=At(prior,4,4);
             var resolved=At(prior,4,8);
             if(saved!=null) {
-                Func<XElement,int?> manual=cell=>cell!=null&&cell.Element(N+"f")==null?RemarkNumber(Value(cell)):null;
+                Func<XElement,int?> manual=cell=>cell!=null&&cell.Element(N+"f")==null?PublishedCount(Value(cell)):null;
                 return new RemarkTotals(manual(total)??saved.Reported.Total,manual(resolved)??saved.Reported.Resolved);
             }
             if(!XlsxReader.Normal(Value(total)).StartsWith("ВСЕГО ЗАМЕЧАНИЙ",StringComparison.Ordinal)||
                !XlsxReader.Normal(Value(resolved)).StartsWith("УСТРАНЕНО ЗАМЕЧАНИЙ",StringComparison.Ordinal))return null;
-            int? all=RemarkNumber(Value(total))??RemarkNumber(Value(At(prior,4,7)));
-            int? done=RemarkNumber(Value(resolved))??RemarkNumber(Value(At(prior,4,11)));
+            int? all=PublishedCount(Value(total))??PublishedCount(Value(At(prior,4,7)));
+            int? done=PublishedCount(Value(resolved))??PublishedCount(Value(At(prior,4,11)));
             return all.HasValue&&done.HasValue?(RemarkTotals?)new RemarkTotals(all.Value,done.Value):null;
         }
 
@@ -177,7 +176,7 @@ namespace ReviewMerge {
             foreach(var day in ReadPublishedRows(stats,6).OrderByDescending(pair=>pair.Key)) {
                 var date=DateTime.FromOADate(day.Key);
                 if(!eligible(date))continue;
-                int? total=RemarkNumber(Value(ReportCell(day.Value[0],11)));
+                int? total=PublishedCount(Value(ReportCell(day.Value[0],11)));
                 if(total.HasValue)return Tuple.Create(date,total.Value);
             }
             return null;

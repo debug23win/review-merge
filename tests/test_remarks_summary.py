@@ -262,11 +262,17 @@ for keep_remarks in (False, True):
         assert [c.value for c in w[archive]['B'] if isinstance(c.value,datetime)]==[published,report_date]
         expected_checks = (7,42) if keep_reviews else (1,1)
         assert (w[archive]['H8'].value,w[archive]['J8'].value)==expected_checks
+        current = next(c.row for c in w[archive]['B'] if c.value == report_date)
+        assert tuple(w[archive].cell(current,c).value for c in (8,10,16,18)) == ((7,42,1,1) if keep_reviews else (2,2,1,1))
+        assert w[archive].cell(current,12).value>=0 and w[archive].cell(current,14).value>=0
         work = w['Итоги работы']
         total = next(c.column for c in work[4] if c.value=='ВСЕГО')
         assert (work.cell(7,total).value,work.cell(7,total+1).value)==expected_checks
+        assert (work.cell(6,total).value,work.cell(6,total+1).value)==((7,42) if keep_reviews else (2,2))
         stats = w['Стат. по зам.']
         assert tuple(stats[c].value for c in ('C6','E6','G6')) == ((50,42,42) if keep_reviews else (2,1,1))
+        current = next(c.row for c in stats['B'] if c.value == report_date)
+        assert tuple(stats.cell(current,c).value for c in (5,7,13,15)) == ((42,42,1,1) if keep_reviews else (2,2,1,1))
         assert (stats['I6'].value,stats['K6'].value)==((8,9) if keep_remarks else (1,1))
         assert w['Стат. по типам']['C6'].value==(7 if keep_remarks else 1)
         w.close()
@@ -303,7 +309,11 @@ s['D4'], s['H4'] = 'Всего замечаний: 10', 'Устранено за
 w.save(dated_carry)
 w.close()
 build(dated_carry,switch,'--recalculate-history',date='2026-10-02')
-build(dated_carry,switch,'--recalculate-history',date='2026-10-03')
+build(dated_carry,switch,'--carry-forward-reviews','--recalculate-history',date='2026-10-03')
+w=load_workbook(dated_carry,data_only=True)
+s=w[archive]
+assert next((row[7],row[9]) for row in s.values if row[1]==datetime(2026,10,3))==(2,2)
+w.close()
 w = load_workbook(dated_carry)
 s = w[archive]
 s['D4'], s['H4'] = 'Всего замечаний: 40', 'Устранено замечаний: 6'
@@ -316,17 +326,26 @@ for day in (2,3):
     stats.cell(row,11,40+day)
 w.save(dated_carry)
 w.close()
-for _ in range(2):
+for current_minimum in ((42,42),(43,44)):
     build(dated_carry,switch,'--carry-forward-reviews','--carry-forward-before=2026-10-03',
           '--reviewers-since=2026-10-04','--recalculate-history',date='2026-10-04')
     assert remarks(dated_carry,sheet=archive)==['Всего\nзамечаний: 12','Устранено\nзамечаний: 3','Устраняется\nзамечаний: 9']
     w = load_workbook(dated_carry,data_only=True)
     s = w[archive]
     checks = {row[1].day:(row[7],row[9]) for row in s.values if isinstance(row[1],datetime)}
-    assert checks == {2:(42,42),3:(2,2),4:(3,3)},checks
+    assert checks == {2:(42,42),3:(2,2),4:current_minimum},checks
     totals = {row[1].day:row[10] for row in w['Стат. по зам.'].values if isinstance(row[1],datetime)}
     assert totals == {2:42,3:11,4:12},totals
     w.close()
+    if current_minimum==(42,42):
+        w=load_workbook(dated_carry)
+        s=w[archive]
+        day=next(c.row for c in s['B'] if c.value==datetime(2026,10,4))
+        assert 'MAX(COUNTIFS(' in s.cell(day,8).value and 'MAX(' not in s.cell(day,16).value
+        s.cell(day,8,43)
+        s.cell(day,10,44)
+        w.save(dated_carry)
+        w.close()
 
 brochures = book(B/'carry-brochures.xlsx', [
     {3: f'Том (Брошюра {n} из 2)', 9: 'Анна', 10: datetime(2026, 10, 2), 12: 1, 13: 1}

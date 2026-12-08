@@ -199,6 +199,15 @@ def test_brochures_as_volumes():
     assert calculate('grouped-brochures.xlsx', simple) == (1, 1, 1)
     assert calculate('separate-brochures.xlsx', simple, '--brochures-as-volumes') == (2, 2, 1)
 
+    numbered_attachments = [
+        ('Том 9.2.2.2.1 (Брошюра 1 из 2)', 'pdf', None, True),
+        ('СМ2.2.2.1_ЛСР-01', 'gge', '9.2.2.2.1, бр. 1', True),
+        ('Том 9.2.2.2.1 (Брошюра 2 из 2)', 'pdf', None, False),
+        ('СМ2.2.2.1_ЛСР-02', 'gge', '9.2.2.2.1 Брошюра2из2', True),
+    ]
+    assert calculate('numbered-brochures-grouped.xlsx', numbered_attachments) == (1, 0, 0)
+    assert calculate('numbered-brochures-separate.xlsx', numbered_attachments, '--brochures-as-volumes') == (2, 1, 0)
+
     mixed = [
         ('СМ2.9.2 (Брошюра 1 из 3)', 'pdf', None, True),
         ('СМ2.9.2-бр.1-ИУЛ', 'pdf', None, True),

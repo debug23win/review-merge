@@ -201,26 +201,42 @@ namespace ReviewMerge {
             if (markers.Count == 0) markers.AddRange(XlsxReader.Normal(DefaultBrochureSuffixes).Split(';').Select(s => s.Trim()));
             return markers;
         }
-        static string BrochureLabel(Match match) {
-            if (!match.Success) return "";
+        static string BrochureLabel(Match file, Match number) {
+            var match = file.Groups["serial"].Success || !number.Success ? file : number;
             string serial = match.Groups["serial"].Value;
             return serial == "" ? " (" + match.Groups["marker"].Value + ")" : " (брошюра " + serial + ")";
         }
-        static void IdentifyBrochures(List<string> names, List<string> numbers, string suffixes) {
+        static string BrochureParentNumber(string number) {
+            return number.StartsWith("ТОМ ", StringComparison.Ordinal) ? Regex.Replace(number, @"^ТОМ\s+(?:№\s*)?", "") : number;
+        }
+        static void IdentifyBrochures(List<string> names, List<string> numbers, bool separate, string suffixes) {
             var markers = string.Join("|", BrochureMarkers(suffixes).Select(Regex.Escape));
             var pattern = new Regex(PartBoundary + "(?<marker>" + markers + ")" +
                 @"(?:[\s_\-]*(?:№|N)?\s*(?<serial>\d+(?:\.\d+)*)(?:\s*ИЗ\s*\d+)?)?\s*[\)\]]*$");
             var byFile = names.Select(name => pattern.Match(name)).ToList();
+            var byNumber = numbers.Select(number => pattern.Match(number)).ToList();
             var namedBrochures = new HashSet<string>(StringComparer.Ordinal);
-            for (int i = 0; i < names.Count; i++)
-                if (byFile[i].Success)
-                    namedBrochures.Add(names[i].Substring(0, byFile[i].Index) + BrochureLabel(byFile[i]));
+            var parentNumbers = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < names.Count; i++) {
+                if (!byFile[i].Success && !byNumber[i].Success) continue;
+                string label = separate ? BrochureLabel(byFile[i], byNumber[i]) : "";
+                if (byFile[i].Success) namedBrochures.Add(names[i].Substring(0, byFile[i].Index) + label);
+                string parent = BrochureParentNumber(byNumber[i].Success ? numbers[i].Substring(0, byNumber[i].Index) : numbers[i]);
+                if (parent != "") parentNumbers.Add(parent);
+            }
 
             for (int i = 0; i < names.Count; i++) {
                 var fromFile = byFile[i];
-                var fromNumber = pattern.Match(numbers[i]);
-                if (!fromFile.Success && !fromNumber.Success) continue;
-                string label = BrochureLabel(fromNumber.Success ? fromNumber : fromFile);
+                var fromNumber = byNumber[i];
+                if (!fromFile.Success && !fromNumber.Success) {
+                    if (!separate) {
+                        if (names[i].Contains("БРОШЮРА")) names[i] = StripVolumeParts(names[i], true);
+                        string candidate = BrochureParentNumber(numbers[i]);
+                        if (parentNumbers.Contains(candidate)) numbers[i] = candidate;
+                    }
+                    continue;
+                }
+                string label = separate ? BrochureLabel(fromFile, fromNumber) : "";
                 string stem = names[i];
                 if (fromFile.Success) stem = stem.Substring(0, fromFile.Index);
                 else {
@@ -232,18 +248,21 @@ namespace ReviewMerge {
                     }
                 }
                 names[i] = stem + label;
-                if (numbers[i] == "") continue;
-                string parent = fromNumber.Success ? numbers[i].Substring(0, fromNumber.Index) : numbers[i];
-                parent = Regex.Replace(parent, @"^ТОМ\s+(?:№\s*)?", "");
-                numbers[i] = parent + label;
+                string parent = BrochureParentNumber(fromNumber.Success ? numbers[i].Substring(0, fromNumber.Index) : numbers[i]);
+                if (parent == "" && fromFile.Success) {
+                    // A PDF titled «Том 9.2.2.2.1 (Брошюра …)» can have a blank number column.
+                    string namedNumber = BrochureParentNumber(stem);
+                    if (namedNumber != stem && parentNumbers.Contains(namedNumber)) parent = namedNumber;
+                }
+                numbers[i] = parent == "" ? "" : parent + label;
             }
         }
         // A volume number can repeat across documentation kinds. Unlabeled files can still join a numbered volume
         // when the number and file stem identify a single candidate (for example, an ИУЛ next to its volume).
         public static List<string> VolumeKeys(IList<MergedRow> rows, List<string> notes = null, bool brochuresAsVolumes = false, string brochureSuffixes = null) {
-            var names = rows.Select(r => StripVolumeParts(FileStem(r.Values[2], r.Values[3]), !brochuresAsVolumes)).ToList();
+            var names = rows.Select(r => StripVolumeParts(FileStem(r.Values[2], r.Values[3]), false)).ToList();
             var numbers = rows.Select(r => { string n = XlsxReader.Normal(r.VolumeNumber); return Regex.IsMatch(n, @"^(?:(?:Б\s*/?\s*Н|БЕЗ НОМЕРА)(?:\s*\d+)?|НЕТ|[-–—]+)\.?$") ? "" : n; }).ToList();
-            if (brochuresAsVolumes) IdentifyBrochures(names, numbers, brochureSuffixes);
+            IdentifyBrochures(names, numbers, brochuresAsVolumes, brochureSuffixes);
             var kinds = rows.Select(r => XlsxReader.Normal(r.Values[10])).ToList();
             var numbered = Enumerable.Range(0, rows.Count).Where(i => numbers[i] != "").ToList();
             var byName = numbered.ToLookup(i => names[i], StringComparer.Ordinal);
