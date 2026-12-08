@@ -61,7 +61,8 @@ namespace ReviewMerge {
     public sealed class MergeOptions {
         public bool CurrentDateForNewReviews, MatchSurnames, UpdateExistingReviews;
         public DateTime? NewReviewDate;
-        public bool CountAllVolumes;
+        public bool CountAllVolumes, CountBrochuresAsVolumes;
+        public string BrochureSuffixes;
         public bool CarryForwardRemarks, CarryForwardReviews;
         public DateTime? CarryForwardBefore;
         public DateTime? ReportReviewersSince;
@@ -400,7 +401,7 @@ namespace ReviewMerge {
                         Details = string.Join("\n",active.Select(r => SourceDescription(r,col))), Decision = decision });
                 }
             }
-            result.VolumeKeys = Rules.VolumeKeys(result.Rows, result.VolumeMerges);
+            result.VolumeKeys = Rules.VolumeKeys(result.Rows, result.VolumeMerges, options.CountBrochuresAsVolumes, options.BrochureSuffixes);
             // A row with a box but without «Вид документации» takes the only kind of its volume, so the box is not split into a «Не указан» box.
             if (!recalculate)
                 foreach (var g in Enumerable.Range(0, result.Rows.Count).GroupBy(i => result.VolumeKeys[i], StringComparer.Ordinal)) {

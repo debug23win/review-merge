@@ -54,7 +54,7 @@ class UiTest {
             using(var dialog=(Form)Activator.CreateInstance(type,new object[]{rd,archiveTitle})) {
                 dialog.Show(f);Pump();
                 var options=ControlsIn(dialog).OfType<CheckBox>().ToList();
-                if(options.Count!=(rd?3:9))errors.Add("settings flags count "+options.Count);
+                if(options.Count!=(rd?3:10))errors.Add("settings flags count "+options.Count);
                 foreach(var option in options) {
                     if(!option.Visible||!Inside(option)||option.Width<option.PreferredSize.Width)
                         errors.Add("settings flag clipped "+option.Text+" "+option.Bounds);
@@ -72,7 +72,11 @@ class UiTest {
                         flag.Checked=false;
                     }
                 }
-                var editor=ControlsIn(dialog).OfType<TextBox>().SingleOrDefault();
+                var editors=ControlsIn(dialog).OfType<TextBox>().ToList();
+                var editor=editors.SingleOrDefault(t=>t.Multiline);
+                var suffixes=editors.SingleOrDefault(t=>t.AccessibleName=="Суффиксы брошюр");
+                if(rd?suffixes!=null:suffixes==null||!Inside(suffixes)||suffixes.Text!=Rules.DefaultBrochureSuffixes)errors.Add("invalid brochure suffixes editor");
+                if(!rd&&options.Single(c=>c.Text=="Учитывать брошюры как том").Checked)errors.Add("brochures enabled by default");
                 if(rd?editor!=null:editor==null||!editor.Multiline||!Inside(editor))errors.Add("invalid title editor");
                 if(!rd&&editor!=null&&editor.Text!="Архивный заголовок"+Environment.NewLine+"Вторая строка")errors.Add("title field was not filled");
                 if(!Inside((Control)dialog.AcceptButton)||!Inside((Control)dialog.CancelButton))errors.Add("settings buttons clipped");

@@ -176,6 +176,43 @@ def test_stage_and_numbers_shared_by_documentation_kinds():
     assert report['Итоги работы']['D6'].value == report['Итоги работы']['F6'].value == 1
 
 
+def test_brochures_as_volumes():
+    def calculate(filename, records, *flags):
+        target = make(TEMP / filename, True)
+        book = load_workbook(target)
+        register = book[MAIN]
+        register.delete_rows(7, register.max_row - 6)
+        for row, (name, extension, number, checked) in enumerate(records, 7):
+            for col, value in {3: name, 4: extension, 8: f'{row:08X}', 9: 'Анна' if checked else None,
+                               10: datetime(2026, 10, 4) if checked else None, 11: 'ПД', 12: 47,
+                               13: number}.items():
+                register.cell(row, col, value)
+        book.save(target)
+        run(target, target, flags=('--count-all-volumes', *flags))
+        summary = load_workbook(target, data_only=True)['СВОД']
+        return summary['F8'].value, summary['J8'].value, summary['H8'].value
+
+    simple = [
+        ('Том (Брошюра 1 из 2)', 'pdf', '1', True),
+        ('Том (Брошюра 2 из 2)', 'pdf', '1', True),
+    ]
+    assert calculate('grouped-brochures.xlsx', simple) == (1, 1, 1)
+    assert calculate('separate-brochures.xlsx', simple, '--brochures-as-volumes') == (2, 2, 1)
+
+    mixed = [
+        ('СМ2.9.2 (Брошюра 1 из 3)', 'pdf', None, True),
+        ('СМ2.9.2-бр.1-ИУЛ', 'pdf', None, True),
+        ('СМ2.9.2_ЛСР-01', 'gge', '9.2.9.2, бр. 1', True),
+        ('СМ2.9.2 (Брошюра 2 из 3)', 'pdf', 'Том 9.2.9.2', True),
+        ('СМ2.9.2_ЛСР-02', 'gge', '9.2.9.2, бр. 2', True),
+        ('СМ2.9.2_бр.2_Фрагмент 2', 'pdf', 'Том 9.2.9.2', False),
+        ('СМ2.9.2 (Листок 3 из 3)', 'pdf', 'Том 9.2.9.2', True),
+        ('СМ2.9.2-Листок3-ИУЛ', 'pdf', None, True),
+    ]
+    assert calculate('custom-brochures.xlsx', mixed, '--brochures-as-volumes',
+                     '--brochure-suffixes=брошюра; бр.; -листок') == (3, 2, 0)
+
+
 def test_formatted_summary_is_preserved():
     target = make(TEMP / 'formatted.xlsx', True, '01.02')
     run(target, target, legacy=True)
@@ -220,5 +257,6 @@ if __name__ == '__main__':
     test_number_conflict_and_legacy_target()
     test_update_existing_review()
     test_stage_and_numbers_shared_by_documentation_kinds()
+    test_brochures_as_volumes()
     test_formatted_summary_is_preserved()
-    print('Volume column tests passed: mixed schemas, text identifiers, all six marks, both notes, append, conflicts, repeat merge, formulas and formatted summary')
+    print('Volume column tests passed: mixed schemas, text identifiers, brochure grouping, marks, notes, conflicts, repeat merge and formatted summary')

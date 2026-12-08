@@ -328,4 +328,21 @@ for _ in range(2):
     assert totals == {2:42,3:11,4:12},totals
     w.close()
 
-print('Remarks summary tests passed: resolved column, merge from files, a mark in any part resolves the volume, two-line values above the summary table with or without frames, formulas, bold non-zero work totals and unmerged title, notes as a remark or a comment, moved numbers row not resolved')
+brochures = book(B/'carry-brochures.xlsx', [
+    {3: f'Том (Брошюра {n} из 2)', 9: 'Анна', 10: datetime(2026, 10, 2), 12: 1, 13: 1}
+    for n in (1, 2)
+])
+build(brochures, date='2026-10-02')
+w = load_workbook(brochures)
+w[MAIN]['V7'] = w[MAIN]['V8'] = 1
+w.save(brochures)
+w.close()
+build(brochures, date='2026-10-02')
+published = ['Всего\nзамечаний: 1', 'Устранено\nзамечаний: 1', 'Устраняется\nзамечаний: 0']
+assert remarks(brochures) == published
+build(brochures, '--brochures-as-volumes', '--carry-forward-remarks', '--carry-forward-before=2026-10-03')
+assert remarks(brochures) == published
+build(brochures, '--brochures-as-volumes', '--carry-forward-remarks')
+assert remarks(brochures) == published
+
+print('Remarks summary tests passed: resolved column, remarks, report formatting, carry-forward and changes to brochure grouping')

@@ -179,20 +179,71 @@ namespace ReviewMerge {
             if (e != "" && name.EndsWith("." + e, StringComparison.Ordinal)) name = name.Substring(0, name.Length - e.Length - 1);
             return name;
         }
-        public static string VolumeKey(object file, object ext) {
-            string name = FileStem(file, ext);
+        public const string DefaultBrochureSuffixes = "брошюра; бр.";
+        const string PartBoundary = @"\s*[\(\[ _,\-]*(?<![\p{L}\p{N}])";
+        static string StripVolumeParts(string name, bool groupBrochures) {
+            string parts = groupBrochures ? "ФРАГМЕНТ|ЧАСТЬ|БРОШЮРА" : "ФРАГМЕНТ|ЧАСТЬ";
             for (int i = 0; i < 2; i++) {
-                name = Regex.Replace(name, @"\s*[\(\[ _,\-]*(?<![\p{L}\p{N}])(?:ФРАГМЕНТ|ЧАСТЬ|БРОШЮРА)\s*(?:№|N)?\s*\d+(?:\.\d+)*(?:\s*ИЗ\s*\d+)?[\)\]]*", "");
+                name = Regex.Replace(name, PartBoundary + "(?:" + parts + @")\s*(?:№|N)?\s*\d+(?:\.\d+)*(?:\s*ИЗ\s*\d+)?[\)\]]*", "");
                 name = Regex.Replace(name, @"[\(\[ _,\-]+ИЗМ[.\s]*\d+[\)\]]*$", "");
                 name = Regex.Replace(name, @"[-_ ]+[\(\[]?И?УЛ[\)\]]?(?:[-_][\p{L}\p{N}]+)*$", "");
             }
             return Regex.Replace(name, @"\s+", " ").Trim();
         }
+        public static string VolumeKey(object file, object ext) {
+            return StripVolumeParts(FileStem(file, ext), true);
+        }
+
+        internal static List<string> BrochureMarkers(string suffixes) {
+            var markers = (suffixes ?? "").Split(new[] { ';', ',', '\r', '\n' })
+                .Select(s => XlsxReader.Normal(s).TrimStart('(', '[', ' ', '_', '-')).Where(s => s != "")
+                .Distinct().OrderByDescending(s => s.Length).ThenBy(s => s, StringComparer.Ordinal).ToList();
+            if (markers.Count == 0) markers.AddRange(XlsxReader.Normal(DefaultBrochureSuffixes).Split(';').Select(s => s.Trim()));
+            return markers;
+        }
+        static string BrochureLabel(Match match) {
+            if (!match.Success) return "";
+            string serial = match.Groups["serial"].Value;
+            return serial == "" ? " (" + match.Groups["marker"].Value + ")" : " (брошюра " + serial + ")";
+        }
+        static void IdentifyBrochures(List<string> names, List<string> numbers, string suffixes) {
+            var markers = string.Join("|", BrochureMarkers(suffixes).Select(Regex.Escape));
+            var pattern = new Regex(PartBoundary + "(?<marker>" + markers + ")" +
+                @"(?:[\s_\-]*(?:№|N)?\s*(?<serial>\d+(?:\.\d+)*)(?:\s*ИЗ\s*\d+)?)?\s*[\)\]]*$");
+            var byFile = names.Select(name => pattern.Match(name)).ToList();
+            var namedBrochures = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < names.Count; i++)
+                if (byFile[i].Success)
+                    namedBrochures.Add(names[i].Substring(0, byFile[i].Index) + BrochureLabel(byFile[i]));
+
+            for (int i = 0; i < names.Count; i++) {
+                var fromFile = byFile[i];
+                var fromNumber = pattern.Match(numbers[i]);
+                if (!fromFile.Success && !fromNumber.Success) continue;
+                string label = BrochureLabel(fromNumber.Success ? fromNumber : fromFile);
+                string stem = names[i];
+                if (fromFile.Success) stem = stem.Substring(0, fromFile.Index);
+                else {
+                    // An attachment with a marked volume number may share the named brochure's
+                    // stem before its own file designation (for example, СМ2.9.2_ЛСР-…).
+                    for (int separator = stem.LastIndexOf('_'); separator > 0; separator = stem.LastIndexOf('_', separator - 1)) {
+                        string candidate = stem.Substring(0, separator).TrimEnd();
+                        if (namedBrochures.Contains(candidate + label)) { stem = candidate; break; }
+                    }
+                }
+                names[i] = stem + label;
+                if (numbers[i] == "") continue;
+                string parent = fromNumber.Success ? numbers[i].Substring(0, fromNumber.Index) : numbers[i];
+                parent = Regex.Replace(parent, @"^ТОМ\s+(?:№\s*)?", "");
+                numbers[i] = parent + label;
+            }
+        }
         // A volume number can repeat across documentation kinds. Unlabeled files can still join a numbered volume
         // when the number and file stem identify a single candidate (for example, an ИУЛ next to its volume).
-        public static List<string> VolumeKeys(IList<MergedRow> rows, List<string> notes = null) {
-            var names = rows.Select(r => VolumeKey(r.Values[2], r.Values[3])).ToList();
+        public static List<string> VolumeKeys(IList<MergedRow> rows, List<string> notes = null, bool brochuresAsVolumes = false, string brochureSuffixes = null) {
+            var names = rows.Select(r => StripVolumeParts(FileStem(r.Values[2], r.Values[3]), !brochuresAsVolumes)).ToList();
             var numbers = rows.Select(r => { string n = XlsxReader.Normal(r.VolumeNumber); return Regex.IsMatch(n, @"^(?:(?:Б\s*/?\s*Н|БЕЗ НОМЕРА)(?:\s*\d+)?|НЕТ|[-–—]+)\.?$") ? "" : n; }).ToList();
+            if (brochuresAsVolumes) IdentifyBrochures(names, numbers, brochureSuffixes);
             var kinds = rows.Select(r => XlsxReader.Normal(r.Values[10])).ToList();
             var numbered = Enumerable.Range(0, rows.Count).Where(i => numbers[i] != "").ToList();
             var byName = numbered.ToLookup(i => names[i], StringComparer.Ordinal);

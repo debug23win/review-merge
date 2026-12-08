@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
@@ -23,6 +24,7 @@ namespace ReviewMerge {
             public DateTime Date;
             public RemarkTotals WithNotes,WithoutNotes,Reported;
             public int? WithNotesToday,WithoutNotesToday;
+            public string BrochureGrouping;
             public int? Today(bool notes) { return notes?WithNotesToday:WithoutNotesToday; }
             public RemarkTotals Actual(bool notes) { return notes?WithNotes:WithoutNotes; }
         }
@@ -71,12 +73,14 @@ namespace ReviewMerge {
         static RemarksSnapshot ParseRemarkSnapshot(string value) {
             string[] fields=value.Trim('"').Split('|');
             DateTime date;
-            bool withDay=fields.Length==10&&fields[0]=="2";
+            bool withBrochures=fields.Length==11&&fields[0]=="3";
+            bool withDay=withBrochures||fields.Length==10&&fields[0]=="2";
             if(!(withDay||fields.Length==8&&fields[0]=="1")||!DateTime.TryParseExact(fields[1],"yyyy-MM-dd",Inv,DateTimeStyles.None,out date))return null;
-            var values=new int[fields.Length-2];
+            var values=new int[withDay?8:6];
             for(int i=0;i<values.Length;i++)if(!int.TryParse(fields[i+2],NumberStyles.None,Inv,out values[i]))return null;
             var snapshot=new RemarksSnapshot{Date=date,WithNotes=new RemarkTotals(values[0],values[1]),
-                WithoutNotes=new RemarkTotals(values[2],values[3]),Reported=new RemarkTotals(values[4],values[5])};
+                WithoutNotes=new RemarkTotals(values[2],values[3]),Reported=new RemarkTotals(values[4],values[5]),
+                BrochureGrouping=withBrochures?fields[10]:null};
             if(withDay) {
                 snapshot.WithNotesToday=values[6];snapshot.WithoutNotesToday=values[7];
                 if(values[6]>snapshot.WithNotes.Total||values[7]>snapshot.WithoutNotes.Total)return null;
@@ -101,8 +105,17 @@ namespace ReviewMerge {
                 values.Add(snapshot.WithNotesToday.Value);
                 values.Add(snapshot.WithoutNotesToday.Value);
             }
-            string value=(withDay?"2|":"1|")+snapshot.Date.ToString("yyyy-MM-dd",Inv)+"|"+string.Join("|",values.Select(n=>n.ToString(Inv)));
+            bool withBrochures=withDay&&snapshot.BrochureGrouping!=null;
+            string version=withBrochures?"3":withDay?"2":"1";
+            string value=version+"|"+snapshot.Date.ToString("yyyy-MM-dd",Inv)+"|"+string.Join("|",values.Select(n=>n.ToString(Inv)));
+            if(withBrochures)value+="|"+snapshot.BrochureGrouping;
             names.Add(new XElement(N+"definedName",new XAttribute("name",name),new XAttribute("hidden",1),"\""+value+"\""));
+        }
+
+        string BrochureGrouping() {
+            if(!options.CountBrochuresAsVolumes)return null;
+            string markers=string.Join(";",Rules.BrochureMarkers(options.BrochureSuffixes));
+            using(var hash=SHA256.Create())return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(markers)));
         }
 
         void SaveRemarkSnapshot(RemarksSnapshot snapshot) {
@@ -114,6 +127,7 @@ namespace ReviewMerge {
             }
             if(lastPublishedRemarks!=null&&lastPublishedRemarks.Date!=snapshot.Date)
                 WriteRemarkSnapshot(names,RemarkHistoryName(lastPublishedRemarks.Date),lastPublishedRemarks);
+            snapshot.BrochureGrouping=BrochureGrouping();
             WriteRemarkSnapshot(names,RemarkHistoryName(snapshot.Date),snapshot);
             WriteRemarkSnapshot(names,RemarksSnapshotName,snapshot);
         }
@@ -207,13 +221,15 @@ namespace ReviewMerge {
                 progress(45,"Предыдущие итоги замечаний на подходящую дату не найдены. Итоги рассчитаны по реестру.");
                 return;
             }
-            if(saved==null||date.Value==asOf.Date&&!saved.Today(options.NotesCount).HasValue) {
-                // Older books lack some baseline values. Read the register before merging the new files.
+            bool regrouped=saved!=null&&saved.BrochureGrouping!=BrochureGrouping();
+            if(saved==null||regrouped||date.Value==asOf.Date&&!saved.Today(options.NotesCount).HasValue) {
+                // Missing baselines and grouping changes need the old register under the current rules.
                 var original=MergeEngine.Collect(new[]{firstFile},mainName,date.Value,(n,s)=>{},token,
-                    new MergeOptions{RecalculateHistory=true,KeepLegacyColumns=options.KeepLegacyColumns},true);
+                    new MergeOptions{RecalculateHistory=true,KeepLegacyColumns=options.KeepLegacyColumns,
+                        CountBrochuresAsVolumes=options.CountBrochuresAsVolumes,BrochureSuffixes=options.BrochureSuffixes},true);
                 var groups=Enumerable.Range(0,original.Rows.Count).GroupBy(i=>original.VolumeKeys[i],StringComparer.Ordinal);
                 var baseline=CountRemarkSnapshot(original,groups,date.Value,true);
-                if(saved==null)saved=baseline;
+                if(saved==null||regrouped)saved=baseline;
                 else {
                     saved.WithNotesToday=baseline.WithNotesToday;
                     saved.WithoutNotesToday=baseline.WithoutNotesToday;
