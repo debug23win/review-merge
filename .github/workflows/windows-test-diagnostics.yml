@@ -37,8 +37,8 @@ jobs:
             if ($code -ne 0) {
               $message = ($lines | Select-Object -Last 20 | Out-String).Trim()
               $message = $message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-              Write-Output "::error title=$name::$message"
+              Write-Output "::error title=${name}::$message"
               exit $code
             }
-            Write-Output "::notice title=$name::Passed"
+            Write-Output "::notice title=${name}::Passed"
           }
