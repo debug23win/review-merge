@@ -245,54 +245,42 @@ namespace ReviewMerge {
                 List<string> strings; bool date1904;
                 var data = SheetXml(zip, sheetName, out strings, out date1904);
                 if (data == null) throw new InvalidDataException(System.IO.Path.GetFileName(path) + ": нет листа «" + sheetName + "».");
-                var all = new List<SourceRow>();
-                foreach (var xmlRow in data.Descendants(Ns + "sheetData").Elements(Ns + "row")) {
-                    int rn;
-                    if (!int.TryParse((string)xmlRow.Attribute("r"), out rn)) continue;
-                    var row = new SourceRow { Row = rn, File = path, Values = new object[Width] };
-                    foreach (var cell in xmlRow.Elements(Ns + "c")) {
-                        int col = Column((string)cell.Attribute("r") ?? "");
-                        if (col < 1 || col > Width) continue;
-                        string type = (string)cell.Attribute("t");
-                        string raw = (string)cell.Element(Ns + "v");
-                        object value = null;
-                        if (type == "s") {
-                            int index; if (int.TryParse(raw, out index) && index >= 0 && index < strings.Count) value = strings[index];
-                        } else if (type == "inlineStr") value = string.Concat(cell.Descendants(Ns + "t").Select(t => t.Value));
-                        else if (raw != null) {
-                            double n;
-                            value = type != "str" && type != "e" && double.TryParse(raw, NumberStyles.Float, Inv, out n) ? (object)n : raw;
-                        }
-                        if (date1904 && (col == 6 || col == 10 || col == 27 || col == 28) && value is double) value = (double)value + 1462;
-                        row.Values[col - 1] = value;
-                    }
-                    all.Add(row);
-                }
-                var header = all.FirstOrDefault(r => r.Row <= 30 && Normal(r.Values[8]) == "ПРОВЕРИЛ" && Normal(r.Values[9]).Contains("ДАТА"));
-                if (header == null || !Normal(header.Values[2]).Contains("ФАЙЛ") || !Normal(header.Values[7]).Contains("КОНТРОЛЬ"))
+                var rows = data.Root.Element(Ns + "sheetData").Elements(Ns + "row");
+                Func<XElement,int,object> valueAt = (row,col) => RawValue(row.Elements(Ns + "c")
+                    .FirstOrDefault(cell => Column((string)cell.Attribute("r")) == col), strings);
+                var header = rows.FirstOrDefault(row => (int)row.Attribute("r") <= 30 &&
+                    Normal(valueAt(row,9)) == "ПРОВЕРИЛ" && Normal(valueAt(row,10)).Contains("ДАТА"));
+                if (header == null || !Normal(valueAt(header,3)).Contains("ФАЙЛ") || !Normal(valueAt(header,8)).Contains("КОНТРОЛЬ"))
                     throw new InvalidDataException(System.IO.Path.GetFileName(path) + ": не совпадает структура основного листа замечаний.");
-                result.HeaderRow = header.Row;
-                string volumeHeader = Normal(header.Values[12]).Replace(" ", "");
+                result.HeaderRow = (int)header.Attribute("r");
+                string volumeHeader = Normal(valueAt(header,13)).Replace(" ", "");
                 result.Columns = new RegisterColumns { HasVolumeNumber = volumeHeader == "НОМЕРТОМА" || volumeHeader == "№ТОМА" };
-                if (Normal(header.Values[11]) != "КОРОБ" || !Normal(header.Values[result.Columns.Physical(19)-1]).Contains("ОПИСИ") || !Normal(header.Values[result.Columns.Physical(20)-1]).Contains("ПРИМЕЧАН"))
+                int notes = result.Columns.Physical(20), firstDate = notes + 7;
+                if (Normal(valueAt(header,12)) != "КОРОБ" || !Normal(valueAt(header,notes-1)).Contains("ОПИСИ") || !Normal(valueAt(header,notes)).Contains("ПРИМЕЧАН"))
                     throw new InvalidDataException(System.IO.Path.GetFileName(path) + ": после «Короб» допускается «Номер тома», затем шесть отметок, ошибки в описи и примечание.");
-                for (int c = result.Columns.Physical(20) + 1; c <= Width; c++) if (Rules.IsResolvedHeader(header.Values[c - 1])) { result.ResolvedColumn = c; break; }
-                foreach (var row in all) {
-                    var raw = row.Values;
-                    row.Columns = result.Columns;
-                    row.VolumeNumber = result.Columns.HasVolumeNumber ? Text(raw[12]) : null;
-                    row.FirstDateSource = raw[result.Columns.Count + 6];
-                    if (result.ResolvedColumn > 0) { row.Resolved = raw[result.ResolvedColumn - 1]; if (date1904 && row.Resolved is double && (double)row.Resolved > 1000) row.Resolved = (double)row.Resolved + 1462; }
-                    row.Values = Enumerable.Range(1,20).Select(c => raw[result.Columns.Physical(c)-1]).ToArray();
-                }
-                bool knownFirstDate = Normal(header.FirstDateSource) == "ПЕРВАЯ ДАТА ИЗ ИСТОЧНИКОВ";
-                result.DataStart = header.Row + 1;
-                var next = all.FirstOrDefault(r => r.Row == result.DataStart);
-                if (next != null && Text(next.Values[0]) == "1" && Text(next.Values[2]) == "3" && Text(next.Values[8]) == "9")
-                    result.DataStart++;
-                foreach (var row in all.Where(r => r.Row >= result.DataStart)) {
-                    row.IsConsolidated = knownFirstDate;
-                    if (Enumerable.Range(0, 9).All(i => Text(row.Values[i]) == (i + 1).ToString(Inv))) { result.NumberRows.Add(row.Row); continue; }
+                result.ResolvedColumn = header.Elements(Ns + "c").Where(c => Column((string)c.Attribute("r")) > notes && Rules.IsResolvedHeader(RawValue(c,strings)))
+                    .Select(c => Column((string)c.Attribute("r"))).FirstOrDefault();
+                bool knownFirstDate = Normal(valueAt(header,firstDate)) == "ПЕРВАЯ ДАТА ИЗ ИСТОЧНИКОВ";
+                result.DataStart = result.HeaderRow + 1;
+                foreach (var xmlRow in rows.Where(r => (int)r.Attribute("r") > result.HeaderRow)) {
+                    int rn = (int)xmlRow.Attribute("r");
+                    var row = new SourceRow { Row = rn, File = path, Columns = result.Columns, IsConsolidated = knownFirstDate };
+                    foreach (var cell in xmlRow.Elements(Ns + "c")) {
+                        int col = Column((string)cell.Attribute("r"));
+                        if (col < 1 || col > notes && col != firstDate && col != result.ResolvedColumn) continue;
+                        object value = RawValue(cell,strings);
+                        if (col == result.ResolvedColumn) row.Resolved = date1904 && value is double && (double)value > 1000 ? (double)value + 1462 : value;
+                        if (col == firstDate) row.FirstDateSource = date1904 && value is double ? (double)value + 1462 : value;
+                        if (col > notes) continue;
+                        if (result.Columns.HasVolumeNumber && col == 13) { row.VolumeNumber = Text(value); continue; }
+                        if (date1904 && (col == 6 || col == 10) && value is double) value = (double)value + 1462;
+                        row.Values[result.Columns.HasVolumeNumber && col > 13 ? col-2 : col-1] = value;
+                    }
+                    if (rn == result.HeaderRow + 1 && Text(row.Values[0]) == "1" && Text(row.Values[2]) == "3" && Text(row.Values[8]) == "9") {
+                        result.DataStart++;
+                        continue;
+                    }
+                    if (Enumerable.Range(0,9).All(i => Text(row.Values[i]) == (i+1).ToString(Inv))) { result.NumberRows.Add(rn); continue; }
                     if (Text(row.Values[2]) != "") result.Rows.Add(row);
                     else if (row.Values.Skip(8).Any(v => Text(v) != "")) result.Orphans.Add(row);
                 }
@@ -300,8 +288,6 @@ namespace ReviewMerge {
             }
             return result;
         }
-        // Columns read from every row: the register, the resolved-remarks column and room for user columns before it.
-        const int Width = 60;
         static XAttribute NullAttribute(this XElement element, string name) { return element == null ? null : element.Attribute(name); }
     }
 }

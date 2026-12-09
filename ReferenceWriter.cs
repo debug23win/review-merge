@@ -15,7 +15,8 @@ namespace ReviewMerge {
         const string LegacyReviewersSheet="Проверяющие";
         const int ReceivedTotalsColumn=5;
         const int AssignedBoxReviewer=51,AssignedBoxDate=52,SavedBoxText=53,SavedBoxList=54,
-            EstimateFile=55,EstimateVolume=56,HelperWidth=57,MinSlots=7,SpareDays=2,SparePeople=2,SpareBoxes=3;
+            EstimateFile=55,EstimateVolume=56,PartBoxes=57,UnionInput=58,UnionKeys=59,UnionLabels=60,BoxCaption=61,HelperWidth=62,MinSlots=7,SpareDays=2,SparePeople=2,SpareBoxes=3;
+        const string PartBoxesHeader="Короба всех частей тома";
         const string EstimateSection="смет", EstimateVolumeHeader="Том сметного раздела";
         const string OtherReviewersLabel="Прочие", OtherReviewersKey="\u001f";
         sealed class VolumeRecord {public string List="",Who,Raw="",Kind="";public List<string> Boxes=new List<string>();public double? Date;public int Issue,Resolved;public bool IsVolume=true,Estimate;}
@@ -244,7 +245,8 @@ namespace ReviewMerge {
         }
         ReferenceLayout PrepareReference(MergeResult result,List<double?> dates,List<int> issues,DateTime asOf,int minHelper) {
             string path=PathFor("Справка по томам");var layout=new ReferenceLayout{Previous=path==null?null:Xml(path)};var old=layout.Previous;layout.OldHelper=HelperStart(old);
-            layout.OldHelperWidth=layout.OldHelper>0&&Text(Value(At(old,6,layout.OldHelper+EstimateVolume)))==EstimateVolumeHeader?HelperWidth:EstimateFile;
+            layout.OldHelperWidth=layout.OldHelper>0&&Text(Value(At(old,6,layout.OldHelper+PartBoxes)))==PartBoxesHeader?HelperWidth:
+                layout.OldHelper>0&&Text(Value(At(old,6,layout.OldHelper+EstimateVolume)))==EstimateVolumeHeader?EstimateVolume+1:EstimateFile;
             ReadReceivedTotals(layout,path);
             layout.OldEnd=layout.OldHelper>0?Convert.ToInt32(Value(At(old,1,layout.OldHelper+4))??43,Inv):43;
             if(old!=null) {
@@ -333,7 +335,8 @@ namespace ReviewMerge {
             foreach(var g in Enumerable.Range(0,result.Rows.Count).GroupBy(i=>result.VolumeKeys[i],StringComparer.Ordinal)) {
                 var indices=g.ToList();double? d=indices.All(i=>dates[i].HasValue)?(double?)indices.Max(i=>dates[i].Value):null;int chosen=d.HasValue?indices.First(i=>dates[i]==d):indices[0];
                 string raw=d.HasValue?Rules.CleanName(result.Rows[chosen].Values[8]):"",who;if(!layout.Names.TryGetValue(raw,out who))who=raw;
-                var boxes=indices.Select(i=>keys[i]).FirstOrDefault(k=>k.Count>0)??new List<string>();
+                var boxes=indices.SelectMany(i=>keys[i]).Distinct(StringComparer.Ordinal).ToList();
+                if(indices.Count>1)boxes=boxes.OrderBy(k=>k.Substring(0,k.IndexOf('|')),StringComparer.Ordinal).ThenBy(BoxSortKey,StringComparer.Ordinal).ToList();
                 layout.VolumeGroups.Add(indices);
                 layout.Volumes.Add(new VolumeRecord{Boxes=boxes,List=Rules.BoxList(boxes),Who=who,Raw=raw,Date=d,Issue=indices.Any(i=>issues[i]==1)?1:0,Kind=indices.Select(i=>Text(result.Rows[i].Values[10])).FirstOrDefault(v=>v!="")??"",
                     IsVolume=indices.Any(i=>!Rules.IsUl(result.Rows[i].Values[2],result.Rows[i].Values[3]))});
@@ -370,14 +373,83 @@ namespace ReviewMerge {
             }
             string f="\"\"";foreach(int i in indices.AsEnumerable().Reverse()){string c=MergeEngine.ExcelColumn(h+field)+(i+7);f="IF("+c+"<>\"\","+c+","+f+")";}return f;
         }
+        // A volume belongs to every box on any of its parts. Build the membership once, then
+        // select each manifest key once, including the spare boxes filled by edits in Excel.
+        void WriteVolumeBoxUnions(Grid grid,int h) {
+            var l=referenceLayout;
+            grid.Set(6,h+PartBoxes,PartBoxesHeader,bodyStyle);
+            var volumes=Enumerable.Range(0,l.VolumeGroups.Count).Where(j=>l.VolumeGroups[j].Count>1).ToList();
+            if(volumes.Count==0)return;
+            const int perChunk=64;
+            int manifestSize=l.ManifestEnd-l.ManifestStart+1;
+            int chunks=(manifestSize+perChunk-1)/perChunk;
+            if((long)chunks*volumes.Count+6>1048576)
+                throw new InvalidDataException("Число сочетаний томов и коробов превышает вместимость справки Excel.");
+            int firstShared=l.Previous==null?0:l.Previous.Descendants(N+"f")
+                .Where(f=>(string)f.Attribute("t")=="shared")
+                .Where(f=>{int col=Column((string)f.Parent.Attribute("r"));return col<l.OldHelper||col>=l.OldHelper+l.OldHelperWidth;})
+                .Select(f=>(int?)f.Attribute("si")??-1).DefaultIfEmpty(-1).Max()+1;
+            string keyCol=MergeEngine.ExcelColumn(h),partsCol=MergeEngine.ExcelColumn(h+PartBoxes);
+            for(int n=0;n<volumes.Count;n++) {
+                int j=volumes[n];var indices=l.VolumeGroups[j];
+                string packed=l.BoxFiles[indices[0]].List, previous=keyCol+(indices[0]+7);
+                foreach(int i in indices.Skip(1)) {
+                    int row=i+7;string current=keyCol+row,list=l.BoxFiles[i].List;
+                    if(list!=""&&!packed.Contains(list))packed=packed==""?list:packed+list.Substring(1);
+                    if(packed.Length>32767)throw new InvalidDataException("Список коробов одного тома превышает длину ячейки Excel.");
+                    grid.Set(row,h+PartBoxes,packed,bodyStyle,"IF(OR("+current+"=\"\",ISNUMBER(FIND("+current+","+previous+"))),"+
+                        previous+",IF("+previous+"=\"\","+current+","+previous+"&MID("+current+",2,32767)))");
+                    previous=partsCol+row;
+                }
+                var keyCells=new List<string>();var labels=new List<string>();
+                var members=new HashSet<string>(l.Volumes[j].Boxes,StringComparer.Ordinal);
+                for(int k=0;k<chunks;k++) {
+                    int start=7+k*volumes.Count,row=start+n;
+                    grid.Set(row,h+UnionInput,packed,bodyStyle,previous);
+                    string input=MergeEngine.ExcelColumn(h+UnionInput)+row;
+                    var keys=new List<string>();var captions=new List<string>();
+                    var cached=new List<string>();
+                    for(int b=k*perChunk;b<Math.Min(manifestSize,(k+1)*perChunk);b++) {
+                        if(b<l.Boxes.Count&&members.Contains(l.Boxes[b]))cached.Add(l.Boxes[b]);
+                        if(n!=0)continue;  // the rest of this range uses the same relative Excel formula
+                        string manifest="$"+MergeEngine.ExcelColumn(h+44)+"$"+(l.ManifestStart+b);
+                        string present="ISNUMBER(FIND("+manifest+","+input+"))";
+                        keys.Add("IF("+present+",MID("+manifest+",2,99),\"\")");
+                        captions.Add("IF("+present+",$"+MergeEngine.ExcelColumn(h+BoxCaption)+"$"+(l.ManifestStart+b)+",\"\")");
+                    }
+                    WriteUnionChunk(grid,row,h+UnionKeys,start,volumes.Count,firstShared+2*k,
+                        string.Concat(cached.Select(key=>key+";")),keys);
+                    WriteUnionChunk(grid,row,h+UnionLabels,start,volumes.Count,firstShared+2*k+1,
+                        string.Concat(cached.Select(key=>", "+Rules.BoxDisplay(key))),captions);
+                    keyCells.Add(MergeEngine.ExcelColumn(h+UnionKeys)+row);
+                    labels.Add(MergeEngine.ExcelColumn(h+UnionLabels)+row);
+                }
+                var volume=l.Volumes[j];string union=string.Join("&",keyCells);
+                grid.Set(j+7,h+39,volume.List,bodyStyle,"IF(("+union+")=\"\","+previous+",\";\"&"+union+")");
+                grid.Set(j+7,h+41,Rules.BoxListDisplay(volume.List),bodyStyle,"MID("+string.Join("&",labels)+",3,32767)");
+            }
+        }
+
+        void WriteUnionChunk(Grid grid,int row,int col,int start,int count,int id,string cache,List<string> terms) {
+            grid.Set(row,col,cache,bodyStyle,string.Join("&",terms));
+            if(count<=1)return;
+            var f=grid.Rows[row][col].Element(N+"f");string letter=MergeEngine.ExcelColumn(col);
+            f.SetAttributeValue("t","shared");f.SetAttributeValue("si",id);
+            if(row==start)f.SetAttributeValue("ref",letter+start+":"+letter+(start+count-1));
+        }
+
         void ReferenceVolume(Grid grid,int h,int rn,int j,List<int> indices) {
             var v=referenceLayout.Volumes[j];string display=Rules.BoxListDisplay(v.List);
-            grid.Set(rn,h+37,v.Raw,bodyStyle,ChooseVolumeField(h,rn,indices,9,true));grid.Set(rn,h+38,v.Kind,bodyStyle,FirstFilled(h,rn,indices,8));grid.Set(rn,h+39,v.List,bodyStyle,FirstFilled(h,rn,indices,0));
+            grid.Set(rn,h+37,v.Raw,bodyStyle,ChooseVolumeField(h,rn,indices,9,true));grid.Set(rn,h+38,v.Kind,bodyStyle,FirstFilled(h,rn,indices,8));
             string rawRef=MergeEngine.ExcelColumn(h+37)+rn,keyRef=MergeEngine.ExcelColumn(h+39)+rn,whoRef=MergeEngine.ExcelColumn(h+40)+rn,dRef=MergeEngine.ExcelColumn(h+13)+rn,volumeRef=MergeEngine.ExcelColumn(h+2)+rn,names=NamesRange(h);
             grid.Set(rn,h+40,v.Who,bodyStyle,"IF("+rawRef+"=\"\",\"\",IFERROR(VLOOKUP("+Exact(rawRef)+","+names+",2,FALSE),"+rawRef+"))");
             // Boxes are shown as "45пд" or "45пд, 46пд": ";ПД|45;ПД|46;" without the kind keys, the kind in lower case after each number.
-            string kindOf="MID("+keyRef+",2,FIND(\"|\","+keyRef+")-2)",numbersOf="SUBSTITUTE("+keyRef+",\";\"&"+kindOf+"&\"|\",\";\")";
-            grid.Set(rn,h+41,display,bodyStyle,"IF("+keyRef+"=\"\",\"\",SUBSTITUTE(MID("+numbersOf+",2,LEN("+numbersOf+")-2),\";\",LOWER("+kindOf+")&\", \")&LOWER("+kindOf+"))");
+            if(indices.Count==1) {
+                string fileBoxes=MergeEngine.ExcelColumn(h)+(indices[0]+7);
+                grid.Set(rn,h+39,v.List,bodyStyle,"IF("+fileBoxes+"=\"\",\"\","+fileBoxes+")");
+                string kindOf="MID("+keyRef+",2,FIND(\"|\","+keyRef+")-2)",numbersOf="SUBSTITUTE("+keyRef+",\";\"&"+kindOf+"&\"|\",\";\")";
+                grid.Set(rn,h+41,display,bodyStyle,"IF("+keyRef+"=\"\",\"\",SUBSTITUTE(MID("+numbersOf+",2,LEN("+numbersOf+")-2),\";\",LOWER("+kindOf+")&\", \")&LOWER("+kindOf+"))");
+            }
             bool dated=v.IsVolume&&v.Date.HasValue&&v.Who!="";int unique=dated&&v.List!=""&&!referenceLayout.Volumes.Take(j).Any(o=>o.IsVolume&&o.List==v.List&&o.Who==v.Who&&o.Date==v.Date)?1:0;
             // Keys "date|reviewer" let the day cells compare one column instead of three; a record of the day is shown once per box list.
             string day=dated?v.Date.Value.ToString(Inv)+"|"+v.Who:"",tripleRef=MergeEngine.ExcelColumn(h+6)+rn,dayKey=dRef+"&\"|\"&"+whoRef;
@@ -476,6 +548,9 @@ namespace ReviewMerge {
                     volumes=members.Count;checkedVolumes=completeVolumes;date=finished.HasValue?(object)finished.Value:"";
                     state=complete?"Проверен":checkedFiles.Count>0?"Проверен частично":"Нет даты и фамилии";
                 }
+                if(spare)g.Set(row,h+44,"",bodyStyle,"IF("+a+"=\"\",\"\",\";\"&"+k+"&\";\")");
+                g.Set(row,h+BoxCaption,spare?"":", "+Rules.BoxDisplay(key),bodyStyle,
+                    "IF("+a+"=\"\",\"\",\", \"&$B"+row+"&LOWER("+a+"))");
                 string fileCount="COUNTIF("+fileKeys+","+volumeCriteria+")";
                 string checkedCount="COUNTIFS("+fileKeys+","+volumeCriteria+","+fileDates+",\">0\")";
                 string datedFiles=fileDates+"/("+inList+"*("+fileDates+">0))";

@@ -144,14 +144,19 @@ namespace ReviewMerge {
         public const string ResolvedHeader = "Замечания устранены";
         // "Замечания устранены", "Замечание устранено" or "Устранено"; "Срок устранения" is another column.
         public static bool IsResolvedHeader(object header) { return Regex.IsMatch(XlsxReader.Normal(header), @"^(?:ЗАМЕЧАНИ[ЕЯ] )?УСТРАНЕН[ОЫ]?(?![\p{L}\p{N}])"); }
-        public static string Kind(object kind) { string k = Text(kind).Trim().ToUpperInvariant(); return k == "" ? "Не указан" : k; }
+        internal static readonly string[] DocumentationKinds = { "ПД", "ИИ", "ДПТ" };
+        internal static string DocumentationKind(object value) {
+            string kind = XlsxReader.Normal(value);
+            return DocumentationKinds.Contains(kind) ? kind : "";
+        }
+        public static string Kind(object kind) { string k = DocumentationKind(kind); return k == "" ? "Не указан" : k; }
         public static List<string> BoxKeys(object kind, object box) {
             bool valid; string k = Kind(kind);
             return ParseBoxes(box, out valid).Select(n => k + "|" + n).ToList();
         }
         // An unchecked row may already have a box number and an explicit documentation kind in its filename.
         internal static string BoxKind(object kind, object file) {
-            string explicitKind = Text(kind).Trim();
+            string explicitKind = DocumentationKind(kind);
             if (explicitKind != "") return explicitKind;
             var match = Regex.Match(XlsxReader.Normal(file), @"^(?:РАЗДЕЛ|ПОДРАЗДЕЛ)\s+(ПД|ИИ|ДПТ)(?![\p{L}\p{N}])");
             return match.Success ? match.Groups[1].Value : "";

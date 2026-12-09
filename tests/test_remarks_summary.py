@@ -228,8 +228,11 @@ s['A2'] = f'По состоянию на 17:00 {published:%d.%m.%Y}'
 s['D4'], s['G4'] = 'Всего замечаний:', 10
 s['H4'], s['K4'] = 'Устранено замечаний:', 3
 s['B8'], s['H8'], s['J8'] = published, 7, 42
+placeholder = published + timedelta(days=1)
+s['B9'], s['C9'] = placeholder, 17/24
 stats = w.create_sheet('Стат. по зам.')
 stats['B6'] = published
+stats['B7'] = placeholder
 stats['C6'], stats['E6'], stats['G6'] = 50, 42, 42
 stats['I6'], stats['K6'] = 8, 9
 types = w.create_sheet('Стат. по типам')
@@ -237,6 +240,7 @@ types['B6'], types['C6'] = published, 7
 work = w.create_sheet('Итоги работы')
 work['C4'] = 'ВСЕГО'
 work['B7'], work['C7'], work['D7'] = published, 7, 42
+work['B8'] = placeholder
 w.save(period)
 w.close()
 incoming = book(B/'period-source.xlsx', [older, fresh])
@@ -277,7 +281,7 @@ for keep_remarks in (False, True):
         assert w['Стат. по типам']['C6'].value==(7 if keep_remarks else 1)
         w.close()
 
-# In this mode the daily figures reconcile to the change in the accumulated report figures.
+# A held publication retains its previous totals. Work on one day must never become another day's daily result.
 lagged=B/'review-totals-before-report-day.xlsx'
 shutil.copy(period,lagged)
 review_flag='--carry-forward-reviews'
@@ -291,11 +295,33 @@ for previous_day in (False,True,False,True):
     stats=next(row for row in w['Стат. по зам.'].values if row[1]==report_date)
     assert (stats[4],stats[6],stats[12],stats[14])==((43,42,1,0) if previous_day else (43,43,1,1))
     w.close()
+
+# A workbook created by v2.1.21 can already have prior work in the current dated row.
+w=load_workbook(lagged)
+s=w[archive]
+current_row=next(cell.row for cell in s['B'] if cell.value==report_date)
+s.cell(current_row,8,9)
+s.cell(current_row,10,44)
+s.cell(current_row,16,2)
+s.cell(current_row,18,2)
+w.defined_names[f'_ReviewMergeReviewsBefore_{report_date:%Y%m%d}'].attr_text='1'
+w.save(lagged)
+w.close()
+build(lagged,review_flag,before_report_flag,'--recalculate-history',date=f'{report_date:%Y-%m-%d}')
+w=load_workbook(lagged,data_only=True)
+current=next(row for row in w[archive].values if row[1]==report_date)
+assert (current[7],current[9],current[15],current[17])==(7,42,0,0)
+w.close()
 next_report=report_date+timedelta(days=1)
 build(lagged,review_flag,before_report_flag,'--recalculate-history',date=f'{next_report:%Y-%m-%d}')
 w=load_workbook(lagged,data_only=True)
 current=next(row for row in w[archive].values if row[1]==next_report)
-assert (current[7],current[9],current[15],current[17])==(8,43,1,1)
+assert (current[7],current[9],current[15],current[17])==(7,42,0,0)
+w.close()
+build(lagged,review_flag,'--recalculate-history',date=f'{next_report:%Y-%m-%d}')
+w=load_workbook(lagged,data_only=True)
+current=next(row for row in w[archive].values if row[1]==next_report)
+assert (current[7],current[9],current[15],current[17])==(7,42,0,0)
 w.close()
 
 direct = B/'carry-with-source-dates.xlsx'
@@ -385,5 +411,31 @@ build(brochures, '--brochures-as-volumes', '--carry-forward-remarks', '--carry-f
 assert remarks(brochures) == published
 build(brochures, '--brochures-as-volumes', '--carry-forward-remarks')
 assert remarks(brochures) == published
+
+# Manual archive correction and a carried aggregate with only part of its original breakdown.
+frozen = book(B/'frozen-reviewers.xlsx', [
+    {3:'Том А',9:'Анна',10:datetime(2026,10,2),12:1},
+    {3:'Том Б',9:'Борис',10:datetime(2026,10,4),12:2}])
+w=load_workbook(frozen)
+s=w.create_sheet(archive)
+for i,(name,boxes,volumes) in enumerate([
+        (datetime(2026,10,2),12,120),(datetime(2026,10,3),8,80),
+        ('Анна',4,35),('Прочие',1,14)],8):
+    s.cell(i,2,name);s.cell(i,8,boxes);s.cell(i,10,volumes)
+w.save(frozen);w.close()
+for hold in (True,False,True):
+    flags=['--carry-forward-reviews','--report-date-for-new','--reviewers-since=2026-10-02']
+    if hold:flags.append('--review-totals-before-report-day')
+    build(frozen,*flags,date='2026-10-04')
+    w=load_workbook(frozen,data_only=True);s=w[archive]
+    row=next(c.row for c in s['B'] if c.value==datetime(2026,10,4))
+    values={s.cell(i,2).value:tuple(s.cell(i,c).value for c in (8,10,16,18)) for i in range(row+1,row+5)}
+    assert values['Анна']==(4,35,0,0) and values['Прочие']==(1,14,0,0), values
+    assert values['Борис']==((0,0,0,0) if hold else (1,1,1,1)),values
+    assert values['Перенос без разбивки']==(3,31,0,0),values
+    assert tuple(s.cell(row,c).value for c in (8,10,16,18))==tuple(map(sum,zip(*values.values())))
+    work=w['Итоги работы'];last=next(c.column for c in work[4] if c.value=='ВСЕГО')
+    assert [work.cell(6,last+j).value for j in range(2)]==[sum(work.cell(6,c+j).value for c in range(3,last,2)) for j in range(2)]
+    w.close()
 
 print('Remarks summary tests passed: resolved column, remarks, report formatting, carry-forward and changes to brochure grouping')

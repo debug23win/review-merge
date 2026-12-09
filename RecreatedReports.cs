@@ -168,7 +168,7 @@ namespace ReviewMerge {
             return path==null?null:Xml(path);
         }
 
-        Dictionary<double,List<XElement>> ReadPublishedRows(XDocument previous,int first) {
+        Dictionary<double,List<XElement>> ReadPublishedRows(XDocument previous,int first,int firstCount=3) {
             var days=new Dictionary<double,List<XElement>>();
             if(previous==null)return days;
             List<XElement> day=null;
@@ -179,7 +179,8 @@ namespace ReviewMerge {
                 var date=XlsxReader.DateSerial(name);
                 if(date.HasValue) {
                     day=new List<XElement>{row};
-                    days[date.Value]=day;
+                    if(row.Elements(N+"c").Any(c=>Column((string)c.Attribute("r"))>=firstCount&&PublishedCount(Value(c)).HasValue))
+                        days[date.Value]=day;
                 } else if(day!=null&&name is string&&Text(name)!="")day.Add(row);
                 else break;
             }
@@ -196,6 +197,40 @@ namespace ReviewMerge {
             public int? PublishedCountForDay, PublishedDailyCount;
         }
 
+        const string CarryRemainderLabel="Перенос без разбивки";
+        sealed class ReviewerBaseline {
+            public double Day;
+            public readonly Dictionary<string,int> Counts=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+            public int Count(string who,HashSet<string> recent) {
+                int value;
+                if(who==OtherReviewersKey)return Counts.Where(p=>p.Key==OtherReviewersLabel||!recent.Contains(p.Key)).Sum(p=>p.Value);
+                return Counts.TryGetValue(who,out value)?value:0;
+            }
+        }
+
+        ReviewerBaseline ReadReviewerBaseline(Dictionary<double,List<XElement>> history,ReviewCarry carry,double reportDay,int column,int dailyColumn) {
+            if(!carry.PreviousDay.HasValue&&!carry.PublishedCountForDay.HasValue)return null;
+            var baseline=new ReviewerBaseline{Day=carry.PreviousDay??reportDay};
+            bool sameDay=baseline.Day==reportDay;
+            var ambiguous=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach(var row in history[baseline.Day].Skip(1)) {
+                string name=Text(Value(ReportCell(row,2)));
+                if(name==""||name==CarryRemainderLabel)continue;
+                if(name!=OtherReviewersLabel)name=StatKeyOfRaw(name);
+                int? count=PublishedCount(Value(ReportCell(row,column)));
+                if(!count.HasValue)continue;
+                int value=count.Value;
+                if(sameDay)value=Math.Max(0,value-PublishedCount(Value(ReportCell(row,dailyColumn))).GetValueOrDefault());
+                int earlier;
+                if(baseline.Counts.TryGetValue(name,out earlier)&&earlier!=value)ambiguous.Add(name);
+                else baseline.Counts[name]=value;
+            }
+            foreach(string name in ambiguous)baseline.Counts.Remove(name);
+            int total=sameDay?Math.Max(0,carry.PublishedCountForDay.Value-carry.PublishedDailyCount.GetValueOrDefault()):carry.PreviousCount;
+            if(baseline.Counts.Values.Sum(v=>(long)v)>total)baseline.Counts.Clear();
+            return baseline;
+        }
+
         const string ReviewBeforeDatePrefix="_ReviewMergeReviewsBefore_";
         Dictionary<double,XElement> ReadReviewBeforeDates() {
             var dates=new Dictionary<double,XElement>();
@@ -209,21 +244,28 @@ namespace ReviewMerge {
             return dates;
         }
 
-        ReviewCarry ReadReviewCarry(Dictionary<double,List<XElement>> history,Func<double,bool> keep,double reportDay,int countColumn,int dailyColumn,Func<double,bool> excluded) {
+        ReviewCarry ReadReviewCarry(Dictionary<double,List<XElement>> history,Func<double,bool> keep,double reportDay,int countColumn,int dailyColumn,string held) {
             var carry=new ReviewCarry();
             foreach(var day in history.Where(d=>keep(d.Key))) {
                 var row=day.Value[0];
                 int? count=PublishedCount(Value(ReportCell(row,countColumn)));
-                if(!count.HasValue)continue;
-                // The saved cumulative value covers work through this date.
-                double through=excluded(day.Key)?day.Key-1:day.Key;
-                carry.PreviousDay=Math.Max(carry.PreviousDay??through,through);
-                carry.PreviousCount=Math.Max(carry.PreviousCount,count.Value);
+                if(!count.HasValue||day.Key<=carry.PreviousDay)continue;
+                carry.PreviousDay=day.Key;
+                carry.PreviousCount=count.Value;
             }
             List<XElement> published;
             if(history.TryGetValue(reportDay,out published)) {
                 carry.PublishedCountForDay=PublishedCount(Value(ReportCell(published[0],countColumn)));
-                carry.PublishedDailyCount=excluded(reportDay)?0:PublishedCount(Value(ReportCell(published[0],dailyColumn)));
+                carry.PublishedDailyCount=PublishedCount(Value(ReportCell(published[0],dailyColumn)));
+                if(held!=null) {
+                    // v2.1.21 could report earlier work as the daily figure of its held publication.
+                    if(held=="1") {
+                        if(carry.PreviousDay.HasValue)carry.PublishedCountForDay=null;
+                        else if(carry.PublishedCountForDay.HasValue)
+                            carry.PublishedCountForDay=Math.Max(0,carry.PublishedCountForDay.Value-carry.PublishedDailyCount.GetValueOrDefault());
+                    }
+                    carry.PublishedDailyCount=0;
+                }
             }
             return carry;
         }
@@ -321,7 +363,7 @@ namespace ReviewMerge {
                 string name=reviewer.Item1;
                 var matches=previousNames.Where(n=>Rules.SamePersonSpelling(n,name)).Take(2).ToList();
                 if(matches.Count==1)name=matches[0];
-                else {
+                else if(name!=CarryRemainderLabel&&name!=OtherReviewersLabel) {
                     string initials=Rules.Initials(name);
                     if(initials!="")name=Rules.Surname(name)+" "+string.Concat(initials.Select(c=>c+"."));
                 }
@@ -487,21 +529,32 @@ namespace ReviewMerge {
             Func<double,bool> keepReviews=d=>keepPublished(options.CarryForwardReviews,d);
             Func<double,bool> keepRemarks=d=>keepPublished(options.CarryForwardRemarks,d);
             Func<double,bool> keepStatistics=d=>keepReviews(d)||keepRemarks(d);
-            var mainHistory=ReadPublishedRows(previous,top+3);
+            var mainHistory=ReadPublishedRows(previous,top+3,4);
             var statsHistory=ReadPublishedRows(PreviousReport("Стат. по зам."),6);
             var reviewBeforeDates=ReadReviewBeforeDates();
             bool reviewBeforeReportDay=options.CarryForwardReviews&&options.ReviewTotalsBeforeReportDay;
+            XElement previousReviewMode;
+            reviewBeforeDates.TryGetValue(reportDay,out previousReviewMode);
             var reviewCarries=new Dictionary<int,ReviewCarry[]>();
+            var reviewerBaselines=new Dictionary<int,ReviewerBaseline>();
             if(options.CarryForwardReviews) {
-                var summaryVolumes=ReadReviewCarry(mainHistory,keepReviews,reportDay,10,18,reviewBeforeDates.ContainsKey);
-                reviewCarries[2]=new[]{ReadReviewCarry(mainHistory,keepReviews,reportDay,8,16,reviewBeforeDates.ContainsKey)};
-                reviewCarries[3]=new[]{ReadReviewCarry(statsHistory,keepReviews,reportDay,7,15,reviewBeforeDates.ContainsKey),summaryVolumes};
-                reviewCarries[5]=new[]{ReadReviewCarry(statsHistory,keepReviews,reportDay,5,13,day=>false)};
+                string previousMode=previousReviewMode==null?null:previousReviewMode.Value;
+                var summaryVolumes=ReadReviewCarry(mainHistory,keepReviews,reportDay,10,18,previousMode);
+                reviewCarries[2]=new[]{ReadReviewCarry(mainHistory,keepReviews,reportDay,8,16,previousMode)};
+                reviewCarries[3]=new[]{ReadReviewCarry(statsHistory,keepReviews,reportDay,7,15,previousMode),summaryVolumes};
+                reviewCarries[5]=new[]{ReadReviewCarry(statsHistory,keepReviews,reportDay,5,13,null)};
                 reviewCarries[BoxedVolumes]=new[]{summaryVolumes};
+                var boxes=ReadReviewerBaseline(mainHistory,reviewCarries[2][0],reportDay,8,16);
+                var volumes=ReadReviewerBaseline(mainHistory,summaryVolumes,reportDay,10,18);
+                if(boxes!=null)reviewerBaselines[2]=boxes;
+                if(volumes!=null) {
+                    reviewerBaselines[BoxedVolumes]=volumes;
+                    if(reviewCarries[3].Max(c=>c.PreviousDay).GetValueOrDefault(reportDay)==volumes.Day)reviewerBaselines[3]=volumes;
+                }
             }
             foreach(var entry in reviewBeforeDates.Where(d=>!keepReviews(d.Key)||!mainHistory.ContainsKey(d.Key)))entry.Value.Remove();
             if(reviewBeforeReportDay)DefinedNames().Add(new XElement(N+"definedName",
-                new XAttribute("name",ReviewBeforeDatePrefix+asOf.ToString("yyyyMMdd",Inv)),new XAttribute("hidden",1),"1"));
+                new XAttribute("name",ReviewBeforeDatePrefix+asOf.ToString("yyyyMMdd",Inv)),new XAttribute("hidden",1),"2"));
             Func<int,bool> boxOrVolume=kind=>kind==2||kind==3||kind==BoxedVolumes;
             string inBox=","+range(39,vl)+",\"?*\"";
             var calendarDays=calendar.Concat(l.Blocks.Where(b=>b.Date.HasValue).Select(b=>b.Date.Value)).Concat(new[]{reportDay}).Distinct().OrderBy(d=>d).ToList();
@@ -520,6 +573,7 @@ namespace ReviewMerge {
             string otherOwners="'Справка по томам'!"+LocalRange(h+46,otherStart,otherStart+Math.Max(1,l.EarlierBoxOwners.Count)-1);
             Func<double,string,Tuple<double,string>> carriedRemarkTotal=null;
             Func<int,double,string,string,bool,Tuple<double,string>> registryMetric=(kind,serial,day,who,daily)=> {
+                if(who==CarryRemainderLabel||who==OtherReviewersLabel)return Tuple.Create(0.0,"0");
                 if(kind==7&&carriedRemarkTotal!=null&&who==""&&!daily&&
                     (serial==reportDay||carryCutoff.HasValue&&serial>=carryCutoff.Value&&serial<reportDay))
                     return carriedRemarkTotal(serial,serial==reportDay?cutoff:day);
@@ -552,13 +606,36 @@ namespace ReviewMerge {
                 throw new InvalidOperationException("Неизвестный показатель свода: "+kind);
             };
             Func<int,double,string,string,bool,Tuple<double,string>> reviewMetric=(kind,serial,day,who,daily)=> {
-                bool throughYesterday=serial==reportDay&&!daily&&reviewBeforeReportDay&&boxOrVolume(kind);
-                var value=throughYesterday?registryMetric(kind,serial-1,"("+day+"-1)",who,false):registryMetric(kind,serial,day,who,daily);
                 ReviewCarry[] carries;
+                int accumulated=kind==9?3:kind;
+                ReviewerBaseline baseline;
+                if(serial==reportDay&&!daily&&who!=""&&who!=CarryRemainderLabel&&reviewerBaselines.TryGetValue(accumulated,out baseline)) {
+                    int saved=baseline.Count(who,l.RecentReviewerKeys);
+                    if(reviewBeforeReportDay||who==OtherReviewersLabel)return Tuple.Create((double)saved,saved.ToString(Inv));
+                    var after=registryMetric(kind,serial,day,who,baseline.Day==reportDay);
+                    if(baseline.Day==reportDay)return Tuple.Create(saved+after.Item1,saved.ToString(Inv)+"+"+after.Item2);
+                    var before=registryMetric(kind,baseline.Day,baseline.Day.ToString(Inv),who,false);
+                    return Tuple.Create(saved+after.Item1-before.Item1,saved.ToString(Inv)+"+"+after.Item2+"-"+before.Item2);
+                }
+                if(serial==reportDay&&reviewBeforeReportDay&&boxOrVolume(accumulated)) {
+                    if(daily)return Tuple.Create(0.0,"0");
+                    var prior=reviewCarries[accumulated];
+                    double? priorDay=prior.Max(c=>c.PreviousDay);
+                    if(who=="") {
+                        int? total=priorDay.HasValue?(int?)prior.Where(c=>c.PreviousDay==priorDay).Max(c=>c.PreviousCount):prior.Max(c=>c.PublishedCountForDay.HasValue?
+                            (int?)Math.Max(0,c.PublishedCountForDay.Value-c.PublishedDailyCount.GetValueOrDefault()):null);
+                        if(total.HasValue)return Tuple.Create((double)total.Value,total.Value.ToString(Inv));
+                    }
+                    if(priorDay.HasValue)return registryMetric(kind,priorDay.Value,priorDay.Value.ToString(Inv),who,false);
+                    var throughReport=registryMetric(kind,serial,day,who,false);
+                    var onReportDay=registryMetric(kind,serial,day,who,true);
+                    return Tuple.Create(throughReport.Item1-onReportDay.Item1,throughReport.Item2+"-"+onReportDay.Item2);
+                }
+                var value=registryMetric(kind,serial,day,who,daily);
                 if(serial!=reportDay||who!=""||daily||!reviewCarries.TryGetValue(kind,out carries))return value;
                 double count=value.Item1;
                 var formulas=new List<string>{value.Item2};
-                var today=throughYesterday?null:registryMetric(kind,serial,day,who,true);
+                var today=registryMetric(kind,serial,day,who,true);
                 foreach(var carry in carries) {
                     if(carry.PreviousDay.HasValue) {
                         double previousDay=carry.PreviousDay.Value;
@@ -568,12 +645,6 @@ namespace ReviewMerge {
                     }
                     if(carry.PublishedCountForDay.HasValue) {
                         int published=carry.PublishedCountForDay.Value;
-                        if(throughYesterday) {
-                            published=Math.Max(0,published-carry.PublishedDailyCount.GetValueOrDefault());
-                            count=Math.Max(count,published);
-                            formulas.Add(published.ToString(Inv));
-                            continue;
-                        }
                         double increase=carry.PublishedDailyCount.HasValue?Math.Max(0,today.Item1-carry.PublishedDailyCount.Value):0;
                         count=Math.Max(count,published+increase);
                         formulas.Add(published.ToString(Inv)+(carry.PublishedDailyCount.HasValue?
@@ -591,21 +662,8 @@ namespace ReviewMerge {
                 "COUNTIFS("+isv+",1,"+vd+",\">0\","+vd+",\"<=\"&"+cutoff+inBox+")",VolumePlanCell,checkTotal(BoxedVolumes));
             double totalBoxes=plannedBoxes.Item1,totalVolumes=plannedVolumes.Item1,summaryVolumeTotal=plannedSummaryVolumes.Item1;
             string tb=plannedBoxes.Item2,tv=plannedVolumes.Item2,summaryVolumeTotalFormula=plannedSummaryVolumes.Item2;
-            Func<int,double,string,string,bool,Tuple<double,string>> metric=(kind,serial,day,who,daily)=> {
-                if(kind==0)return plannedBoxes;
-                if(kind==1)return plannedSummaryVolumes;
-                int accumulated=kind==9?3:kind;
-                if(!reviewBeforeReportDay||serial!=reportDay||!daily||!boxOrVolume(accumulated))
-                    return reviewMetric(kind,serial,day,who,daily);
-                var priorCarries=reviewCarries[accumulated].Where(c=>c.PreviousDay.HasValue).ToList();
-                if(priorCarries.Count==0)return Tuple.Create(0.0,"0");
-                var current=reviewMetric(accumulated,serial,day,who,false);
-                double previousDay=priorCarries.Max(c=>c.PreviousDay.Value);
-                int published=priorCarries.Max(c=>c.PreviousCount);
-                var baseline=who==""?Tuple.Create((double)published,published.ToString(Inv)):
-                    registryMetric(accumulated,previousDay,previousDay.ToString(Inv),who,false);
-                return Tuple.Create(Math.Max(0,current.Item1-baseline.Item1),"MAX(0,"+current.Item2+"-"+baseline.Item2+")");
-            };
+            Func<int,double,string,string,bool,Tuple<double,string>> metric=(kind,serial,day,who,daily)=>
+                kind==0?plannedBoxes:kind==1?plannedSummaryVolumes:reviewMetric(kind,serial,day,who,daily);
             string black="FF000000",gold="FF996600",green="FF00B050",red="FFFF0000",blue="FF0070C0";
             int plain=RecreatedStyle(black,false),header=RecreatedStyle(black,true),heading=RecreatedStyle(black,false,table:false),title=RecreatedStyle(black,true,size:16,table:false);
             Action<Grid,List<string>,string,int> start=(g,merges,text,width)=>{g.Set(1,1,text,title);g.Heights[1]=32;g.Set(2,1,stageLabel+" ВСМ-1",heading);merges.Add("A1:"+MergeEngine.ExcelColumn(width)+"1");};
@@ -626,19 +684,39 @@ namespace ReviewMerge {
             for(int b=0;b<4;b++){int c=4+4*b;string color=new[]{gold,green,red,blue}[b];int st=RecreatedStyle(color,true);main.Set(top,c,new[]{"Всего","Проверено","Осталось проверить","Проверено за сутки"}[b],st);mm.Add(MergeEngine.ExcelColumn(c)+top+":"+MergeEngine.ExcelColumn(c+3)+top);for(int j=0;j<2;j++){int p=c+2*j;main.Set(top+1,p,j==0?"коробов":"томов",st);mm.Add(MergeEngine.ExcelColumn(p)+(top+1)+":"+MergeEngine.ExcelColumn(p+1)+(top+1));main.Set(top+2,p,"Шт.",st);main.Set(top+2,p+1,"%",st);}}
             main.Heights[top]=32;main.Heights[top+1]=30;main.Heights[top+2]=26;int mr=top+3,di=0;
             // Reviewers of the last date of the report are expanded; earlier and future dates stay collapsed.
+            var carriedNames=reviewerBaselines.Values.SelectMany(b=>b.Counts.Keys).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var currentPeople=people.Concat(carriedNames.Where(n=>n!=OtherReviewersLabel)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            Func<IEnumerable<string>,int,double> remainder=(names,kind)=>metric(kind,reportDay,cutoff,"",false).Item1-
+                names.Where(n=>n!=CarryRemainderLabel).Sum(n=>metric(kind,reportDay,cutoff,n,false).Item1);
+            Func<List<string>,int,bool> needsRemainder=(names,volumeKind)=>options.CarryForwardReviews&&
+                (remainder(names,2)!=0||remainder(names,volumeKind)!=0);
+            var carriedFooter=new List<Tuple<string,double,string>>();
             var mainDays=reportDays(mainHistory,keepReviews);
             foreach(double serial in mainDays){int summary=mr;bool gray=di++%2==1;
                 var published=keepReviews(serial)?publishedRows(mainHistory,serial):null;
                 var names=reviewersOnDay(published);
-                if(serial==reportDay&&reviewerCutoff.HasValue) {
-                    names=people.Where(l.RecentReviewerKeys.Contains).ToList();
-                    if(l.EarlierReviewerKeys.Count>0)names.Add(OtherReviewersKey);
+                if(serial==reportDay) {
+                    names=currentPeople.ToList();
+                    if(reviewerCutoff.HasValue) {
+                        names=names.Where(l.RecentReviewerKeys.Contains).ToList();
+                        if(l.EarlierReviewerKeys.Count>0||carriedNames.Any(n=>!l.RecentReviewerKeys.Contains(n)))names.Add(OtherReviewersKey);
+                    } else if(carriedNames.Contains(OtherReviewersLabel))names.Add(OtherReviewersLabel);
+                    if(needsRemainder(names,summaryVolumeKind))names.Add(CarryRemainderLabel);
                 }
                 for(int n=-1;n<names.Count;n++){int r=mr++;bool summaryRow=n<0;string who=summaryRow?"":names[n],day=summaryRow?"$B"+r:"$B$"+summary;
                     string displayedName=who==OtherReviewersKey?OtherReviewersLabel:who;
                     main.Set(r,2,summaryRow?(object)serial:displayedName,RecreatedStyle(black,summaryRow,summaryRow?df:0,gray));if(NameHeight(displayedName,201,false)>0)main.Heights[r]=NameHeight(displayedName,201,false);main.Set(r,3,17.0/24,RecreatedStyle(black,summaryRow,20,gray));
                     for(int j=0;j<2;j++){double denominator=j==0?totalBoxes:summaryVolumeTotal;string denom=j==0?tb:summaryVolumeTotalFormula;int checkedKind=j==0?2:summaryVolumeKind;
                         pair(main,r,8+j*2,checkedKind,serial,day,who,false,summaryRow,gray,denominator,denom);pair(main,r,16+j*2,checkedKind,serial,day,who,true,summaryRow,gray,denominator,denom);
+                        if(serial==reportDay&&who==CarryRemainderLabel) {
+                            int col=8+j*2;
+                            string letter=MergeEngine.ExcelColumn(col),balance=letter+summary;
+                            if(r>summary+1)balance+="-SUM("+letter+(summary+1)+":"+letter+(r-1)+")";
+                            double amount=remainder(names,checkedKind);
+                            main.Set(r,col,amount,RecreatedStyle(black,false,1,gray),balance);
+                            main.Set(r,col+1,denominator>0?amount/denominator*100:0,RecreatedStyle(black,false,RecreatedDecimal,gray,size:10),
+                                "IFERROR("+letter+r+"/("+denom+")*100,0)");
+                        }
                         if(summaryRow){
                             pair(main,r,4+j*2,j,serial,day,who,false,true,gray,denominator,denom);
                             double remaining=denominator-metric(checkedKind,serial,day,who,false).Item1;
@@ -650,6 +728,13 @@ namespace ReviewMerge {
                             int c=12+j*2;main.Set(r,c,serial>asOf.ToOADate()?(object)"":remaining,RecreatedStyle(red,true,1,gray),"IF("+day+">"+cutoff+",\"\","+difference+")");main.Set(r,c+1,serial>asOf.ToOADate()?(object)"":denominator>0?remaining/denominator*100:0,RecreatedStyle(red,true,RecreatedDecimal,gray,size:10),"IF("+day+">"+cutoff+",\"\",IFERROR("+MergeEngine.ExcelColumn(c)+r+"/("+denom+")*100,0))");
                         }else foreach(int c in new[]{4+j*2,5+j*2,12+j*2,13+j*2})main.Set(r,c,null,RecreatedStyle(black,false,0,gray));
                     }for(int b=0;b<4;b++)colorCells(main,r,4+b*4,7+b*4,new[]{gold,green,red,blue}[b]);
+                    if(serial==reportDay&&!summaryRow&&options.CarryForwardReviews) {
+                        double boxes=Convert.ToDouble(Value(main.Rows[r][8]),Inv);
+                        if(boxes!=0) {
+                            string name=l.Names.Values.Where(s=>Is(StatKeyOf(s),who)).OrderByDescending(Rules.Fullness).FirstOrDefault()??displayedName;
+                            carriedFooter.Add(Tuple.Create(name,boxes,"H"+r));
+                        }
+                    }
                     if(published!=null)CopyReportCells(main,r,published[n+1],2,19);
                 }group(main,summary+1,mr-1,"",serial!=reportDay);if(names.Count>0&&serial!=reportDay)main.Templates[summary]=new XElement(N+"row",new XAttribute("r",summary),new XAttribute("collapsed",1));
             }
@@ -659,12 +744,13 @@ namespace ReviewMerge {
             // Volumes with remarks right above the table: checked up to the report date, resolved in «Замечания устранены», still being resolved.
             // Each is two lines of plain text over its block (Всего, Проверено, Осталось проверить), framed when the option says so.
             int printLast=mr-1;
-            double footerDay=reviewBeforeReportDay?reportDay-1:reportDay;
-            var reviewers=l.Completed.Where(box=>box.Value<=footerDay).Select(box=>l.CompletedBy[box.Key])
+            double? footerDay=reviewBeforeReportDay?reviewCarries[2].Max(c=>c.PreviousDay):(double?)reportDay;
+            var reviewers=l.Completed.Where(box=>footerDay.HasValue?box.Value<=footerDay:box.Value<reportDay).Select(box=>l.CompletedBy[box.Key])
                 .GroupBy(name=>l.EarlierReviewerKeys.Contains(StatKeyOf(name))?OtherReviewersKey:StatKeyOf(name),StringComparer.OrdinalIgnoreCase)
                 .Select(grouped=>Tuple.Create(grouped.Key==OtherReviewersKey?OtherReviewersLabel:grouped.OrderByDescending(Rules.Fullness).First(),(double)grouped.Count(),
                     metric(2,reportDay,cutoff,grouped.Key,false).Item2))
                 .OrderByDescending(x=>x.Item2).ThenBy(x=>x.Item1,StringComparer.CurrentCulture).ToList();
+            if(options.CarryForwardReviews)reviewers=carriedFooter.OrderByDescending(x=>x.Item2).ThenBy(x=>x.Item1,StringComparer.CurrentCulture).ToList();
             WritePdSummaryFooter(main,mr,previous,reviewers,RecreatedStyle(black,true,size:11,table:false),
                 RecreatedStyle(black,false,size:11,table:false));
             {var snapshot=CountRemarkSnapshot(result,l.VolumeGroups,asOf,resolvedColumn>0);
@@ -756,13 +842,27 @@ namespace ReviewMerge {
                     if(c>=3&&c%2==1&&name!="")oldColumns[Is(name,"ВСЕГО")?"":name]=c;
                 }
             }
-            var workPeople=people.Concat(oldColumns.Keys.Where(name=>name!="")).Distinct(StringComparer.OrdinalIgnoreCase).Concat(new[]{""}).ToList();
+            var workPeople=currentPeople.Concat(oldColumns.Keys.Where(name=>name!=""&&name!=CarryRemainderLabel))
+                .Concat(carriedNames.Where(n=>n==OtherReviewersLabel)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if(needsRemainder(workPeople,3)||oldColumns.ContainsKey(CarryRemainderLabel))workPeople.Add(CarryRemainderLabel);
+            workPeople.Add("");
             var work=new Grid();var wm=new List<string>();int ww=2+workPeople.Count*2;start(work,wm,"СВОДНАЯ ТАБЛИЦА ПО ИТОГАМ РАБОТЫ ПРОВЕРЯЮЩИХ",ww);
             // The title of the work totals is not merged: it starts in A1 and runs over the empty cells to the right.
             wm.Remove("A1:"+MergeEngine.ExcelColumn(ww)+"1");work.Rows[1][1].SetAttributeValue("s",LeftAligned(title));work.Set(4,1,"Этап",header);work.Set(4,2,"Дата",header);wm.Add("A4:A5");wm.Add("B4:B5");work.Set(6,1,stageLabel,plain);work.Set(6,2,"Всего",header);
             // The final pair counts unique boxes/volumes directly, just like the dated summary.
             // It must not add box and volume units together or duplicate a shared box.
             for(int i=0;i<workPeople.Count;i++){int c=3+2*i;string who=workPeople[i];work.Set(4,c,who==""?"ВСЕГО":who,header);wm.Add(MergeEngine.ExcelColumn(c)+"4:"+MergeEngine.ExcelColumn(c+1)+"4");work.Set(5,c,"коробов",header);work.Set(5,c+1,"томов",header);for(int j=0;j<2;j++){var total=metric(2+j,asOf.ToOADate(),cutoff,who,false);set(work,6,c+j,total,green,total.Item1!=0,false);}}
+            int balanceIndex=workPeople.IndexOf(CarryRemainderLabel);
+            if(balanceIndex>=0) {
+                int col=3+balanceIndex*2;
+                string last=MergeEngine.ExcelColumn(col-1);
+                for(int j=0;j<2;j++) {
+                    string formula=MergeEngine.ExcelColumn(ww-1+j)+"6";
+                    if(balanceIndex>0)formula+="-SUMIF(C5:"+last+"5,"+MergeEngine.ExcelColumn(col+j)+"5,C6:"+last+"6)";
+                    double amount=remainder(workPeople.Where(n=>n!=""),2+j);
+                    set(work,6,col+j,Tuple.Create(amount,formula),green,amount!=0,false);
+                }
+            }
             for(int d=0;d<days.Count;d++) {
                 int r=7+d;double serial=days[d];bool gray=d%2==1;
                 work.Set(r,2,serial,RecreatedStyle(black,false,df,gray));
@@ -785,8 +885,15 @@ namespace ReviewMerge {
             int alt=matrixLast+3;work.Set(alt,1,"Альтернативное представление по проверяющим",RecreatedStyle(black,true,table:false));wm.Add("A"+alt+":H"+alt);int ar=alt+1;
             string[] ah={"Этап","Проверяющий / дата","Проверено томов","Томов с замечаниями","Томов за день","Проверено файлов","Файлов без даты","Проверено коробов"};for(int c=1;c<=8;c++)work.Set(ar,c,ah[c-1],header);work.Heights[ar]=60;ar++;
             var reviewerWorkHistory=ReadReviewerWorkHistory(priorWork);
-            var workReviewers=people.Concat(reviewerWorkHistory.Keys.Where(key=>keepStatistics(key.Item2)).Select(key=>key.Item1)).Distinct(StringComparer.OrdinalIgnoreCase);
+            var workReviewers=workPeople.Where(n=>n!="").Concat(reviewerWorkHistory.Keys.Where(key=>keepStatistics(key.Item2)).Select(key=>key.Item1)).Distinct(StringComparer.OrdinalIgnoreCase);
             foreach(string who in workReviewers){int summary=ar++;work.Set(summary,2,who,header);if(NameHeight(who,7*16+5,true)>0)work.Heights[summary]=NameHeight(who,7*16+5,true);int[] kinds={3,7,9,5,20,2};for(int k=0;k<6;k++)set(work,summary,k+3,metric(kinds[k],asOf.ToOADate(),cutoff,who,k==2),green,true,false);
+                if(who==CarryRemainderLabel&&balanceIndex>=0) {
+                    for(int j=0;j<2;j++) {
+                        int col=3+balanceIndex*2+j;
+                        double amount=Convert.ToDouble(Value(work.Rows[6][col]),Inv);
+                        set(work,summary,j==0?8:3,Tuple.Create(amount,MergeEngine.ExcelColumn(col)+"6"),green,true,false);
+                    }
+                }
                 foreach(double serial in days) {
                     XElement published=null;
                     if(keepStatistics(serial))reviewerWorkHistory.TryGetValue(Tuple.Create(who,serial),out published);

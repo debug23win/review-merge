@@ -207,20 +207,21 @@ namespace ReviewMerge {
         static MergedRow LatestChecked(IEnumerable<MergedRow> rows) { return rows.Where(Checked).OrderByDescending(r => XlsxReader.DateSerial(r.Values[9]).Value).FirstOrDefault(); }
         // A box is normally checked as a whole: rows of a box (by their own box number or by the volume they belong to, such as ИУЛ rows) that stay unmarked while others are marked.
         static List<IncompleteBox> FindIncompleteBoxes(MergeResult result) {
-            var volumeOf = new Dictionary<MergedRow, List<MergedRow>>();var keyOf = new Dictionary<MergedRow, string>();
-            for (int i = 0; i < result.Rows.Count; i++) keyOf[result.Rows[i]] = result.VolumeKeys[i];
-            foreach (var g in result.Rows.GroupBy(r => keyOf[r], StringComparer.Ordinal)) { var rows = g.ToList(); foreach (var r in rows) volumeOf[r] = rows; }
-            Func<MergedRow, List<string>> own = Rules.BoxKeys;
-            Func<MergedRow, bool> partOfVolume = r => volumeOf[r].Any(v => !Rules.IsUl(v.Values[2], v.Values[3]));
-            var groups = new Dictionary<string, List<MergedRow>>(StringComparer.Ordinal);var order = new List<string>();
-            foreach (var r in result.Rows) {
-                var boxes = own(r);
-                if (boxes.Count == 0 && partOfVolume(r)) boxes = volumeOf[r].Select(own).FirstOrDefault(b => b.Count > 0) ?? boxes;
-                // A row of a list "45 и 46" belongs to box 45 and to box 46.
-                var keys = boxes.Count > 0 ? boxes.Select(b => Rules.BoxList(new[] { b })).ToList() : partOfVolume(r) ? new List<string> { "\u001f" + keyOf[r] } : new List<string>();
-                foreach (string key in keys) {
-                    List<MergedRow> list; if (!groups.TryGetValue(key, out list)) { groups[key] = list = new List<MergedRow>(); order.Add(key); }
-                    list.Add(r);
+            var volumeOf = new Dictionary<MergedRow,List<MergedRow>>();
+            var groups = new Dictionary<string,List<MergedRow>>(StringComparer.Ordinal);
+            var order = new List<string>();
+            foreach (var volume in Enumerable.Range(0,result.Rows.Count).GroupBy(i => result.VolumeKeys[i],StringComparer.Ordinal)) {
+                var members = volume.Select(i => result.Rows[i]).ToList();
+                bool hasVolume = members.Any(r => !Rules.IsUl(r.Values[2],r.Values[3]));
+                var boxes = members.SelectMany(r => Rules.BoxKeys(r)).Distinct(StringComparer.Ordinal).ToList();
+                foreach (var r in members) {
+                    volumeOf[r] = members;
+                    var keys = (hasVolume ? boxes : Rules.BoxKeys(r)).Select(b => Rules.BoxList(new[]{b})).ToList();
+                    if (keys.Count == 0 && hasVolume) keys.Add("\u001f" + volume.Key);
+                    foreach (string key in keys) {
+                        List<MergedRow> list; if (!groups.TryGetValue(key, out list)) { groups[key] = list = new List<MergedRow>(); order.Add(key); }
+                        list.Add(r);
+                    }
                 }
             }
             var result2 = new List<IncompleteBox>();
@@ -256,13 +257,28 @@ namespace ReviewMerge {
             bool updateExisting = options.UpdateExistingReviews && existingTarget && !recalculate;
             var result = new MergeResult { Files = files.Count };
             var byKey = new Dictionary<string, MergedRow>(StringComparer.Ordinal);
-            // Documents with a CRC32 by name, format, upload date and time: a row of another file without CRC32 finds its document here.
-            var byLooseKey = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            var books = new List<SourceBook>();
+            for (int i = 0; i < files.Count; i++) {
+                Check(token);
+                progress(20 * i / files.Count, "Чтение " + Path.GetFileName(files[i]));
+                books.Add(XlsxReader.Read(files[i], sheetName));
+            }
+            // Resolve missing CRCs against every source before merging. Two distinct CRCs remain ambiguous.
+            var missingCrc = books.SelectMany(b => b.Rows).Where(r => Txt(r.Values[7]) == "")
+                .Select(XlsxReader.LooseKey).Distinct(StringComparer.Ordinal)
+                .ToDictionary(key => key, key => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
+            if (missingCrc.Count > 0) {
+                foreach (var row in books.SelectMany(b => b.Rows).Where(r => Txt(r.Values[7]) != "")) {
+                    Check(token);
+                    HashSet<string> candidates;
+                    if (missingCrc.TryGetValue(XlsxReader.LooseKey(row), out candidates)) candidates.Add(XlsxReader.Key(row));
+                }
+            }
             var marks = new List<KeyValuePair<SourceRow, int>>();
             for (int fi = 0; fi < files.Count; fi++) {
                 Check(token);
-                progress((int)(40.0 * fi / files.Count), "Чтение " + Path.GetFileName(files[fi]));
-                SourceBook source = XlsxReader.Read(files[fi], sheetName);
+                SourceBook source = books[fi];
+                books[fi] = null;
                 if (fi == 0) { result.StartRow = source.DataStart; result.HeaderRow = source.HeaderRow; result.Columns = new RegisterColumns {HasVolumeNumber = !options.KeepLegacyColumns || source.Columns.HasVolumeNumber}; result.NumberRows = source.NumberRows; }
                 foreach (int numbers in source.NumberRows)
                     result.Problems.Add(new Problem { File = files[fi], Row = numbers, Document = "", Detail = "Строка с номерами столбцов (1, 2, 3 …) стоит среди данных — вероятно, её переместила сортировка в Excel. Она не считается документом и не входит в статистику; верните её под шапку." });
@@ -275,12 +291,14 @@ namespace ReviewMerge {
                     Check(token);
                     string key = XlsxReader.Key(row), crcNote = null;
                     if (Txt(row.Values[7]) == "") {
-                        List<string> found;
-                        crcNote = "Не указана контрольная сумма: идентификация выполнена по остальным реквизитам.";
-                        if (fi > 0 && !byKey.ContainsKey(key)) {
-                            if (!byLooseKey.TryGetValue(XlsxReader.LooseKey(row), out found)) crcNote = "Не указана контрольная сумма, а документа с такими именем, форматом, датой и временем выгрузки нет: запись добавлена отдельным документом.";
-                            else if (found.Count > 1) crcNote = "Не указана контрольная сумма, а по имени, формату, дате и времени выгрузки подходят несколько документов: запись добавлена отдельным документом.";
-                            else { key = found[0]; crcNote = "Не указана контрольная сумма: документ найден по имени, формату, дате и времени выгрузки (CRC32 " + Txt(byKey[key].Values[7]) + ")."; }
+                        var candidates = missingCrc[key];
+                        if (candidates.Count == 1) {
+                            key = candidates.Single();
+                            crcNote = "Не указана контрольная сумма: документ найден по имени, формату, дате и времени выгрузки (CRC32 " + key.Split('\u001f')[2] + ").";
+                        } else if (candidates.Count > 1) {
+                            crcNote = "Не указана контрольная сумма, а по имени, формату, дате и времени выгрузки подходят несколько документов: запись добавлена отдельным документом.";
+                        } else {
+                            crcNote = "Не указана контрольная сумма: идентификация выполнена по остальным реквизитам.";
                         }
                     }
                     if (!seenInFile.Add(key)) AddProblem(result, row, fi == 0 ? "Повтор записи в сводном документе с одинаковыми именем, форматом, CRC32 и временем выгрузки. Объединён с первой записью; обе строки получают одинаковые данные проверки." : "Повтор записи с одинаковыми именем, форматом, CRC32 и временем выгрузки. Объединён с первой записью.");
@@ -289,12 +307,12 @@ namespace ReviewMerge {
                     if (!byKey.TryGetValue(key, out merged)) {
                         merged = new MergedRow { Values = (object[])row.Values.Clone(), VolumeNumber = row.VolumeNumber, TargetRow = fi == 0 ? row : null };
                         byKey.Add(key, merged); result.Rows.Add(merged);
-                        if (Txt(row.Values[7]) != "") { List<string> same; string loose = XlsxReader.LooseKey(row); if (!byLooseKey.TryGetValue(loose, out same)) byLooseKey[loose] = same = new List<string>(); same.Add(key); }
                     } else if (fi == 0 && merged.TargetRow != null) merged.TargetDuplicates.Add(row);
+                    if (merged.TargetRow == null && Txt(merged.Values[7]) == "" && Txt(row.Values[7]) != "") merged.Values[7] = row.Values[7];
                     if (Txt(row.Resolved) != "") merged.Resolved = row.Resolved;
                     if (!HasReview(row)) continue;
                     result.History.Add(row); merged.Reviews.Add(row);
-                    bool suppliedDate=currentDateForNewReviews&&Txt(row.Values[8])!=""&&!(existingTarget&&merged.TargetRow!=null&&Txt(merged.TargetRow.Values[8])!=""&&XlsxReader.DateSerial(merged.TargetRow.Values[9]).HasValue);
+                    bool suppliedDate=currentDateForNewReviews&&Txt(row.Values[8])!=""&&(!existingTarget||merged.TargetRow==null||Txt(merged.TargetRow.Values[8])=="");
                     if (!suppliedDate&&Txt(row.Values[9]) != "" && !XlsxReader.DateSerial(row.Values[9]).HasValue)
                         AddProblem(result, row, "Дата проверки в источнике не распознана.");
                     if (!suppliedDate&&Txt(row.Values[8]) != "" && Txt(row.Values[9]) == "")
@@ -302,12 +320,12 @@ namespace ReviewMerge {
                     for (int col = 12; col < 18; col++) {
                         if (Flag(row.Values[col]) is string) marks.Add(new KeyValuePair<SourceRow, int>(row, col));
                     }
-                    string kind = XlsxReader.Normal(row.Values[10]);
-                    if (kind != "" && kind != "ИИ" && kind != "ПД" && kind != "ДПТ") AddProblem(result, row, "Неизвестный вид документации: «" + Txt(row.Values[10]) + "».");
+                    if (Txt(row.Values[10]) != "" && Rules.DocumentationKind(row.Values[10]) == "")
+                        AddProblem(result, row, "Неизвестный вид документации: «" + Txt(row.Values[10]) + "». Допустимы ПД, ИИ и ДПТ.");
                     bool validBox; Rules.ParseBoxes(row.Values[11], out validBox);
                     if (!validBox) AddProblem(result, row, "Номер короба не распознан: «" + Txt(row.Values[11]) + "». Укажите номер, например 1, 1А или 1.1. Несколько коробов — через запятую или «и», диапазон целых номеров — через дефис (45-48).");
                 }
-                progress((int)(40.0 * (fi + 1) / files.Count), "Прочитано: " + source.Rows.Count + " документов, " + source.Orphans.Count + " строк без документа");
+                progress(20 + 20 * (fi + 1) / files.Count, "Прочитано: " + source.Rows.Count + " документов, " + source.Orphans.Count + " строк без документа");
             }
             // Marks such as "да", "+" or "х" become 1 only when the operator agrees; otherwise they stay as written and are reported.
             foreach (var g in marks.GroupBy(m => XlsxReader.Normal(m.Key.Values[m.Value]))) {
@@ -341,11 +359,16 @@ namespace ReviewMerge {
                 merged.Values[9] = date.HasValue ? (object)date.Value : winner.Values[9];
                 var updatedFields = new HashSet<int>();
                 for (int col = 10; col <= 11; col++) {
-                    var correction = Latest(updates.Where(r => Txt(r.Values[col]) != ""));
-                    var chosen = correction ?? reviews.FirstOrDefault(r => Txt(r.Values[col]) != "");
+                    Func<SourceRow,bool> supplied = r => (col == 10 ? Rules.DocumentationKind(r.Values[col]) : Txt(r.Values[col])) != "";
+                    var correction = Latest(updates.Where(supplied));
+                    var chosen = correction ?? reviews.FirstOrDefault(supplied);
                     if (correction != null) updatedFields.Add(col);
                     object value = chosen == null ? null : chosen.Values[col];
-                    if (col == 10) value = Txt(value) == "" ? null : XlsxReader.Normal(value);
+                    if (col == 10) {
+                        string kind = Rules.DocumentationKind(value);
+                        if (kind == "" && reviews.Any(r => Txt(r.Values[10]) != "")) kind = Rules.BoxKind(null, merged.Values[2]);
+                        value = kind == "" ? null : kind;
+                    }
                     int number;
                     if (col == 11 && int.TryParse(Txt(value), NumberStyles.None, Inv, out number) && number > 0) value = (double)number;
                     merged.Values[col] = value;
@@ -362,7 +385,7 @@ namespace ReviewMerge {
                     else {
                         // An empty date takes the latest check of the same person: the same spelling, otherwise the same surname with agreeing initials.
                         string keptName = Txt(kept.Values[8]);
-                        var same = Latest(named.Where(r => r != kept && Rules.NameKey(Txt(r.Values[8])) == Rules.NameKey(keptName)));
+                        var same = Latest(named.Where(r => r != kept && XlsxReader.DateSerial(r.Values[9]).HasValue && Rules.NameKey(Txt(r.Values[8])) == Rules.NameKey(keptName)));
                         if (same == null) same = Latest(named.Where(r => r != kept && XlsxReader.DateSerial(r.Values[9]).HasValue && Rules.SamePersonSpelling(keptName, Txt(r.Values[8]))));
                         double? sameDate = same == null ? null : XlsxReader.DateSerial(same.Values[9]);
                         merged.Values[9] = same == null ? null : sameDate.HasValue ? (object)sameDate.Value : same.Values[9];
@@ -378,10 +401,10 @@ namespace ReviewMerge {
                 merged.Values[18] = JoinNotes(reviews,18); merged.Values[19] = JoinNotes(reviews,19);
                 if (Txt(merged.Values[18]).Length > 32767 || Txt(merged.Values[19]).Length > 32767)
                     throw new InvalidDataException("Объединённый текст замечаний превышает предел ячейки Excel (32767 символов): " + Txt(merged.Values[2]) + ". Источники сохранены; сократите тексты перед повторной сборкой.");
-                if(currentDateForNewReviews&&Txt(merged.Values[8])!=""){
-                    double? saved=existingTarget&&merged.TargetRow!=null&&Txt(merged.TargetRow.Values[8])!=""?XlsxReader.DateSerial(merged.TargetRow.Values[9]):null;
-                    if(saved.HasValue) { if(!updatedFields.Contains(9))merged.Values[9]=saved.Value; }
-                    else {merged.Values[9]=(importDate??options.NewReviewDate??DateTime.Today).Date.ToOADate();updatedFields.Remove(9);result.DatesAssignedToday++;}
+                if (currentDateForNewReviews && Txt(merged.Values[8]) != "" && (kept == null || Txt(kept.Values[8]) == "")) {
+                    merged.Values[9] = (importDate ?? options.NewReviewDate ?? DateTime.Today).Date.ToOADate();
+                    updatedFields.Remove(9);
+                    result.DatesAssignedToday++;
                 }
                 // A difference already taken into the consolidated book is not reported again on the next build.
                 var target = existingTarget ? merged.TargetRow : null;
@@ -404,15 +427,16 @@ namespace ReviewMerge {
             }
             result.VolumeKeys = Rules.VolumeKeys(result.Rows, result.VolumeMerges, options.CountBrochuresAsVolumes, options.BrochureSuffixes);
             // A row with a box but without «Вид документации» takes the only kind of its volume, so the box is not split into a «Не указан» box.
-            if (!recalculate)
-                foreach (var g in Enumerable.Range(0, result.Rows.Count).GroupBy(i => result.VolumeKeys[i], StringComparer.Ordinal)) {
-                    var kinds = g.Select(i => XlsxReader.Normal(result.Rows[i].Values[10])).Where(k => k != "").Distinct().ToList();
-                    if (kinds.Count != 1) continue;
-                    foreach (var row in g.Select(i => result.Rows[i]).Where(r => Txt(r.Values[10]) == "" && Txt(r.Values[11]) != "")) {
-                        row.Values[10] = kinds[0]; var source = row.TargetRow ?? row.Reviews.FirstOrDefault();
-                        if (source != null) AddProblem(result, source, "Не указан вид документации: взят вид тома «" + kinds[0] + "».");
-                    }
+            foreach (var group in Enumerable.Range(0, result.Rows.Count).GroupBy(i => result.VolumeKeys[i], StringComparer.Ordinal)) {
+                var rows = group.Select(i => result.Rows[i]).ToList();
+                var kinds = rows.Select(r => Rules.BoxKind(r.Values[10], r.Values[2])).Where(k => k != "").Distinct().ToList();
+                if (kinds.Count != 1) continue;
+                foreach (var row in rows.Where(r => Txt(r.Values[10]) == "" && Txt(r.Values[11]) != "")) {
+                    if (recalculate && !row.Reviews.Any(r => Txt(r.Values[10]) != "")) continue;
+                    row.Values[10] = kinds[0]; var source = row.TargetRow ?? row.Reviews.FirstOrDefault();
+                    if (source != null) AddProblem(result, source, "Не указан вид документации: взят вид тома «" + kinds[0] + "».");
                 }
+            }
             var incomplete = FindIncompleteBoxes(result);
             var selected = incomplete.Count > 0 && options.FillIncomplete != null && !recalculate ? options.FillIncomplete(incomplete) : null;
             foreach (var box in incomplete) {
@@ -423,8 +447,8 @@ namespace ReviewMerge {
             DateTime min = asOf.Date; MergedRow earliest = null;
             foreach (var row in result.Rows) {
                 if (Txt(row.Values[8]) != "") {
-                    result.Reviewed++;
                     double? d = XlsxReader.DateSerial(row.Values[9]), upload = XlsxReader.DateSerial(row.Values[5]);
+                    if (d.HasValue && d.Value <= asOf.Date.ToOADate()) result.Reviewed++;
                     if (d.HasValue && DateTime.FromOADate(d.Value) < min) { min = DateTime.FromOADate(d.Value); earliest = row; }
                     if (d.HasValue && upload.HasValue && d.Value < upload.Value) AddDateProblem(result, row, d.Value, "раньше даты выгрузки файла " + DateTime.FromOADate(upload.Value).ToString("dd.MM.yyyy", Inv) + ": проверьте столбец J.");
                     if (d.HasValue && d.Value > asOf.Date.ToOADate()) AddDateProblem(result, row, d.Value, "позже даты отчёта " + asOf.ToString("dd.MM.yyyy", Inv) + ": том не входит в этот отчёт; проверьте столбец J.");

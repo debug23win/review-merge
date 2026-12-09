@@ -122,6 +122,58 @@ def test_prefilled_reviewer_gets_date():
     assert m['J7'].value==datetime(2026,10,2) and m['J8'].value==datetime(2026,10,3) and m['J9'].value is None, (m['J7'].value,m['J8'].value,m['J9'].value)
     assert [p for p in report['ProblemList'] if 'отсутствует дата' in p]==['prefilled.xlsx, строка 9: Указан проверяющий, но отсутствует дата проверки.'], report['ProblemList']
 
+def test_report_date_requires_new_review():
+    path=fixture('undated-history.xlsx',[{10:None},{10:'не указана'},{9:None,10:None},{10:None}])
+    report=run(path,'2026-10-04','--report-date-for-new')
+    assert report['DatesAssignedToday']==0 and report['Reviewed']==0, report
+    update=fixture('dated-review.xlsx',[{10:None},{9:None,10:None},{10:datetime(2026,10,2)},{10:datetime(2026,10,3)}])
+    report=run(path,'2026-10-04',update,'--report-date-for-new')
+    sheet=load_workbook(path,data_only=True)[MAIN]
+    assert [sheet.cell(r,10).value for r in range(7,11)]==[None,'не указана',datetime(2026,10,4),datetime(2026,10,3)]
+    assert report['DatesAssignedToday']==1 and report['Reviewed']==2, report
+    repeat=run(path,'2026-10-04',update,'--report-date-for-new')
+    assert repeat['DatesAssignedToday']==0 and repeat['Reviewed']==2
+
+def test_volume_in_several_boxes():
+    path=fixture('several-boxes.xlsx',[
+        {3:'Том А_фрагмент1',12:'44, 45'},{3:'Том А_фрагмент2',12:'45, 46'},
+        {3:'Том А-УЛ',9:None,10:None,12:None},{3:'Том Б_фрагмент1',12:45},{3:'Том Б_фрагмент2',12:46}])
+    for _ in range(2):
+        report=run(path,'2026-10-04')
+        assert 'error' not in report,report
+        values=load_workbook(path,data_only=True)['Справка по томам']
+        h=next(c.column for c in values[1] if c.value=='ReviewMerge.FirstDates.v3')
+        assert values.cell(7,h+39).value==';ПД|44;ПД|45;ПД|46;'
+        assert values.cell(7,h+41).value=='44пд, 45пд, 46пд'
+        manifest={r[1]:(r[2],r[3],r[6]) for r in values.values if r[0]=='ПД' and r[1] in (44,45,46)}
+        assert manifest=={44:(1,0,'Проверен частично'),45:(2,1,'Проверен частично'),46:(2,1,'Проверен частично')},manifest
+    raw=load_workbook(path)['Справка по томам']
+    # openpyxl expands the shared formulas. Each group must read its own input cell.
+    assert raw.cell(7,h+58).coordinate in raw.cell(7,h+59).value
+    assert raw.cell(8,h+58).coordinate in raw.cell(8,h+59).value
+
+def test_wide_resolved_column():
+    path=fixture('wide-resolution.xlsx',[{13:1}])
+    w=load_workbook(path);m=w[MAIN];m.cell(5,61,'Замечания устранены');m.cell(7,61,1);w.save(path);w.close()
+    for _ in range(2):
+        report=build(path)
+        assert summary(path)==(1,1,0),report
+        m=load_workbook(path,data_only=True)[MAIN]
+        assert resolved_column(m)==62 and m.cell(7,62).value==1
+
+def test_crc_order_and_ambiguity():
+    blank=fixture('absent-crc.xlsx',[{3:'Дополнительный том',8:None}])
+    known=fixture('supplied-crc.xlsx',[{3:'Дополнительный том',8:'ABCDEF01'}])
+    other=fixture('different-crc.xlsx',[{3:'Дополнительный том',8:'ABCDEF02'}])
+    for i,sources in enumerate(((blank,known),(known,blank),(blank,known,other),(other,blank,known))):
+        path=fixture('crc-order-'+str(i)+'.xlsx',[{}])
+        expected=2 if len(sources)==2 else 4
+        for _ in range(2):
+            report=run(path,'2026-10-04',*sources)
+            assert report['Documents']==expected, report
+        if expected==2:
+            assert load_workbook(path,data_only=True)[MAIN]['H8'].value=='ABCDEF01'
+
 def test_missing_crc_finds_document():
     path=fixture('crc.xlsx',[{8:'AAAA0001',9:None,10:None},{8:'AAAA0002',9:None,10:None}])
     files=fixture('crc-files.xlsx',[{8:None,13:1},{8:'AAAA0002'}])
@@ -175,6 +227,26 @@ def test_kind_of_volume():
     report=run(path,'2026-10-04')
     assert load_workbook(path)[MAIN]['K8'].value=='ПД' and report['Boxes']==2, report['Boxes']
     assert any('Не указан вид документации: взят вид тома «ПД»' in p for p in report['ProblemList']), report['ProblemList']
+
+def test_invalid_documentation_kind_cannot_split_box():
+    path=fixture('box-kind.xlsx', [
+        {3:'Раздел ПД №9_СМ2.25',11:2026,12:48},
+        {3:'Раздел ПД №9_СМ2.26',9:None,10:None,12:48},
+        {3:'Раздел ИИ №1_Отчёт',11:' ии ',12:48},
+    ])
+    report=run(path,'2026-10-04','--recalculate-history')
+    assert any('Неизвестный вид документации: «2026»' in p for p in report['ProblemList']), report
+    assert any('48пд: отмечено 1 из 2 строк' in box for box in report['IncompleteBoxes']), report
+    w=load_workbook(path,data_only=True)
+    assert w[MAIN]['K7'].value=='ПД' and w[MAIN]['K9'].value=='ИИ'
+    ref=w['Справка по томам']; h=next(c.column for c in ref[1] if c.value=='ReviewMerge.FirstDates.v3')
+    start,end=(ref.cell(1,h+k).value for k in (3,4))
+    boxes={r[0]:r[1:] for r in ref.iter_rows(min_row=start,max_row=end,min_col=1,max_col=7,values_only=True) if r[1]==48}
+    assert set(boxes)=={'ПД','ИИ'} and boxes['ПД'][-1]=='Проверен частично' and boxes['ИИ'][-1]=='Проверен', boxes
+    w.close()
+    incoming=fixture('invalid-later-kind.xlsx',[{3:'Раздел ПД №9_СМ2.25',11:'2026',12:48}])
+    run(path,'2026-10-04',incoming,'--update-existing-reviews')
+    assert load_workbook(path,data_only=True)[MAIN]['K7'].value=='ПД'
 
 def test_check_dates():
     # A date that makes the period longer than two years is named with its file and row; the book is not changed.
@@ -349,12 +421,17 @@ if __name__=='__main__':
     test_fragments()
     test_reviewer_names_stable()
     test_prefilled_reviewer_gets_date()
+    test_report_date_requires_new_review()
+    test_volume_in_several_boxes()
+    test_wide_resolved_column()
+    test_crc_order_and_ambiguity()
     test_missing_crc_finds_document()
     test_conflicts_shown_once()
     test_recalculation_keeps_register()
     test_new_rows_follow_data()
     test_damaged_source()
     test_kind_of_volume()
+    test_invalid_documentation_kind_cannot_split_box()
     test_check_dates()
     test_volume_column_references()
     test_raw_file_name_and_many_parts()

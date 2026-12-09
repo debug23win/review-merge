@@ -35,7 +35,7 @@ def test_merge():
     result = temp/'result.xlsx'
     report = run(result, [ROOT/'tests/fixtures/Анна.xlsx', ROOT/'tests/fixtures/Борис.xlsx'])
     # The declined nonstandard mark «да» remains in the register, but is not a remark.
-    assert (report['Documents'], report['Reviewed'], report['WithIssues'], report['Boxes']) == (7, 6, 3, 2), report
+    assert (report['Documents'], report['Reviewed'], report['WithIssues'], report['Boxes']) == (7, 5, 3, 2), report
     assert report['Conflicts'] == 11 and report['Problems'] == 3, report
     with zipfile.ZipFile(result) as z:
         wb = ET.fromstring(z.read('xl/workbook.xml'))
@@ -341,7 +341,7 @@ def test_kind_table_and_notes():
     assert first['Conflicts']==2 and second['Conflicts']==0,(first['Conflicts'],second['Conflicts'])
     summary=load_workbook(target,data_only=True)['Свод']
     assert summary['A48'].value=='Не проверено' and all(summary.cell(r,5).value is None for r in range(44,49))
-    assert summary['B48'].value==first['Documents']-first['Reviewed']+1,'«вчера» is not a date, so that reviewed file is not checked'
+    assert summary['B48'].value==first['Documents']-first['Reviewed'],'«вчера» is not a date, so that reviewed file is not checked'
 
 def test_long_calendar_filter_duplicates():
     temp=run_root/uuid.uuid4().hex;temp.mkdir()

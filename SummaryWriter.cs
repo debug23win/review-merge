@@ -404,11 +404,12 @@ namespace ReviewMerge {
             string numbers="$"+MergeEngine.ExcelColumn(h+30)+"$2";g.Set(2,h+30,";"+string.Join(";",Enumerable.Range(1,1000))+";",bodyStyle);
             g.Set(6,h+SavedBoxText,"Номер короба при сборке",bodyStyle);g.Set(6,h+SavedBoxList,"Короба, прочитанные при сборке",bodyStyle);
             string yr=LocalRange(h+4,7,last),nameTable=NamesRange(h),rawNames=LocalRange(h+9,7,last),boxLists=LocalRange(h,7,last);
-            string knownNames=LocalRange(h+45,7,Math.Max(7,referenceLayout.NameTable.Count+6)),knownBoxes=LocalRange(h+44,referenceLayout.ManifestStart,Math.Max(referenceLayout.ManifestStart,referenceLayout.BoxEnd));
+            string knownNames=LocalRange(h+45,7,Math.Max(7,referenceLayout.NameTable.Count+6)),knownBoxes=referenceLayout.BoxCount>0?LocalRange(h+44,referenceLayout.ManifestStart,referenceLayout.BoxEnd):LocalRange(h+44,4,4);
             var volumeKeys=result.VolumeKeys;
             var estimateFiles=result.Rows.Select(r=>Text(r.Values[1]).IndexOf(EstimateSection,StringComparison.OrdinalIgnoreCase)>=0).ToArray();
             g.Set(6,h+EstimateFile,"Файл сметного раздела",bodyStyle);
             g.Set(6,h+EstimateVolume,EstimateVolumeHeader,bodyStyle);
+            string validKinds=string.Join(",",Rules.DocumentationKinds.Select(Literal));
             for(int i=0;i<result.Rows.Count;i++) {
                 int rn=i+7,mr=rowNumbers[i];var row=result.Rows[i];string x=MergeEngine.ExcelColumn(h+3)+rn,rawRef=MergeEngine.ExcelColumn(h+9)+rn;
                 string kind=MainCell(name,"K",mr),box=MainCell(name,"L",mr),who=MainCell(name,"I",mr),file=MainCell(name,"C",mr),date=MainCell(name,"J",mr);
@@ -418,7 +419,7 @@ namespace ReviewMerge {
                 g.Set(rn,h+30,BoxNormal(row.Values[11]),bodyStyle,BoxNormalFormula(box));
                 string inferredKind=Literal(";"+Rules.Kind(Rules.BoxKind(null,row.Values[2]))+"|");
                 g.Set(rn,h+48,";"+Rules.Kind(Rules.BoxKind(row.Values[10],row.Values[2]))+"|",bodyStyle,
-                    "IF(TRIM("+kindRef+")=\"\","+inferredKind+",\";\"&UPPER(TRIM("+kindRef+"))&\"|\")");
+                    "IF("+kindRef+"=\"\","+inferredKind+",\";\"&"+kindRef+"&\"|\")");
                 g.Set(rn,h+SavedBoxText,Rules.CleanName(row.Values[11]),bodyStyle);
                 string savedList=keys[i].Count==0?"":string.Concat(keys[i].Select(k=>"@"+k.Substring(k.IndexOf('|')+1)))+";";
                 g.Set(rn,h+SavedBoxList,savedList,bodyStyle);
@@ -441,8 +442,11 @@ namespace ReviewMerge {
                 for(int t=0;t<2;t++){string source=MainCell(name,mainColumns.Letter(19+t),mr);bool remark=t==0||options.NotesCount;g.Set(rn,h+23+t,remark&&Text(row.Values[18+t])!=""?1:0,intStyle,remark?"IF(LEN("+Rules.ExcelText(source)+")>0,1,0)":null);}
                 for(int t=0;t<6;t++)g.Set(rn,h+31+t,Rules.IsRemarkMark(row.Values[12+t])?1:0,intStyle,Rules.RemarkMarkFormula(MainCell(name,mainColumns.Letter(13+t),mr)));
                 // The file name is cached as the cell holds it: with its spaces, and a number stays a number.
-                g.Set(rn,h+8,Text(row.Values[10]),bodyStyle,"IF("+kind+"=\"\",\"\","+Rules.ExcelText(kind)+")");g.Set(rn,h+9,Rules.CleanName(row.Values[8]),bodyStyle,Rules.ExcelText(who));g.Set(rn,h+10,mr,intStyle);g.Set(rn,h+11,row.Values[2] is double||row.Values[2] is string?row.Values[2]:Text(row.Values[2]),bodyStyle,"IF("+file+"=\"\",\"\","+file+")");
+                string kindMatch="MATCH("+Exact(Rules.ExcelText(kind))+",{"+validKinds+"},0)";
+                g.Set(rn,h+8,Rules.DocumentationKind(row.Values[10]),bodyStyle,"IFERROR(CHOOSE("+kindMatch+","+validKinds+"),\"\")");
+                g.Set(rn,h+9,Rules.CleanName(row.Values[8]),bodyStyle,Rules.ExcelText(who));g.Set(rn,h+10,mr,intStyle);g.Set(rn,h+11,row.Values[2] is double||row.Values[2] is string?row.Values[2]:Text(row.Values[2]),bodyStyle,"IF("+file+"=\"\",\"\","+file+")");
             }
+            WriteVolumeBoxUnions(g,h);
             var volumes=referenceLayout.VolumeGroups;
             var volumeDates=new List<double?>();var volumeIssues=new List<int>();var counted=new List<bool>();var typeCounts=new List<int[]>();
             g.Set(6,vh,"Том (фрагменты и ИУЛ объединены)",bodyStyle);g.Set(6,vh+1,"Первая проверка тома",bodyStyle);g.Set(6,vh+2,"Есть замечания в томе",bodyStyle);
